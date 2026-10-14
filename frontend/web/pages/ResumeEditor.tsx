@@ -594,8 +594,10 @@ export default function ResumeEditor() {
             </div>
           </div>
         )}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 space-y-4">
+        {/* 断点用 md（768px）：lg=1024px 在 Windows 125%/150% 缩放或非最大化窗口下视口不到，
+            左右结构会塌成上下（用户反馈「有些微软浏览器不是左右结构」的真因） */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div className="md:col-span-2 space-y-4">
             {displaySections.map((sec, i) => {
               const data = sec.data ?? createDefaultContent(sec.key);
               return (
@@ -774,7 +776,7 @@ export default function ResumeEditor() {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <p className="text-xs text-muted mb-1">原文</p>
                 <div className="text-sm text-slate whitespace-pre-wrap bg-surface rounded-lg p-3 min-h-[300px] max-h-[500px] overflow-y-auto border border-hairline">
