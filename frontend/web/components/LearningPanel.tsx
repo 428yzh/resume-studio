@@ -531,9 +531,9 @@ export default function LearningPanel({
               </p>
             )}
 
-            {/* ══════ AI 学习内容 ══════ */}
-            <section>
-              <h4 className="text-xs font-semibold text-muted uppercase tracking-wider mb-3">学习内容</h4>
+            {/* ══════ AI 学习内容（可收起：答题/记笔记时可折叠，把版面让给下面的查漏补缺） ══════ */}
+            <details open>
+              <summary className="text-xs font-semibold text-muted uppercase tracking-wider mb-3 cursor-pointer select-none">学习内容</summary>
 
               {explanationLoading && (
                 <div className="bg-surface/50 rounded-lg border border-hairline p-5 space-y-2.5">
@@ -607,7 +607,7 @@ export default function LearningPanel({
               {!explanationLoading && !explanationError && !explanation && (
                 <div className="bg-surface/50 rounded-lg border border-hairline px-4 py-6 text-sm text-muted text-center">AI 正在思考...</div>
               )}
-            </section>
+            </details>
 
             {/* ══════ Topic shortcuts（有图谱用块的下一层，无图谱用概述自产的关键词） ══════ */}
             {topicEntries.length > 0 && (
@@ -730,9 +730,9 @@ export default function LearningPanel({
               </section>
             )}
 
-            {/* ══════ Cornell 笔记 ══════ */}
+            {/* ══════ 查漏补缺（原「学习摘录」）：答引导问题就是自查 —— 说不上来的自然是没学会的 ══════ */}
             <section>
-              <h4 className="text-xs font-semibold text-muted uppercase tracking-wider mb-3">学习摘录</h4>
+              <h4 className="text-xs font-semibold text-muted uppercase tracking-wider mb-3">查漏补缺</h4>
               {promptsLoading ? (
                 <div className="space-y-3 animate-pulse">
                   {[1, 2, 3].map((i) => (
