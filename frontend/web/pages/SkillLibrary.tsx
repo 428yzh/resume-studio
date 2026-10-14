@@ -259,6 +259,7 @@ export default function SkillLibrary() {
   const [quizErr, setQuizErr] = useState<{ key: string; msg: string } | null>(null);
   // 新建时不带 proficiency：没自评过就存 NULL，用一个预填的 50 冒充自评是假数据
   const [formData, setFormData] = useState({ name: "", category: "前端", notes: "" });
+  const [formError, setFormError] = useState("");
   const [newResource, setNewResource] = useState({ title: "", url: "", type: "article" });
   const [editingResourceId, setEditingResourceId] = useState<number | null>(null);
   const [editResourceData, setEditResourceData] = useState({ title: "", url: "", type: "", completed: false });
@@ -316,9 +317,15 @@ export default function SkillLibrary() {
     // 备注必填：它是出题时唯一的技能语境（见 backend _skill_context）。
     // 空的备注会让「harness」这种歧义名退化成裸名字，AI 只能瞎猜。
     if (!formData.name.trim() || !formData.notes.trim()) return;
-    await addSkill(formData);
-    setFormData({ name: "", category: "前端", notes: "" });
-    setShowForm(false);
+    try {
+      await addSkill(formData);
+      setFormData({ name: "", category: "前端", notes: "" });
+      setFormError("");
+      setShowForm(false);
+    } catch (e) {
+      // 409 = 技能库已有同名（后端查重）；不接住的话点「确认添加」会静默无反应
+      setFormError((e as Error).message);
+    }
   };
 
   const handleEdit = async (skill: Skill, data: { name: string; category: string; proficiency: number | null; notes: string }) => {
@@ -547,6 +554,9 @@ export default function SkillLibrary() {
               确认添加
             </button>
           </div>
+          {formError && (
+            <p className="mt-3 text-xs text-red bg-red/5 border border-red/20 rounded-lg px-3 py-2">{formError}</p>
+          )}
         </div>
       )}
 

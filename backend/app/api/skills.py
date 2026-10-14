@@ -25,8 +25,19 @@ router = APIRouter(prefix="/api/skills", tags=["skills"])
 logger = logging.getLogger(__name__)
 
 
+def normalize_skill_name(name: str) -> str:
+    """查重用的归一化名：去首尾/多余空白 + 大小写不敏感（「React 」「react」是同一条）"""
+    return " ".join((name or "").split()).lower()
+
+
 @router.post("", response_model=SkillResponse, status_code=201)
 async def create_skill(data: SkillCreate, db: AsyncSession = Depends(get_db)):
+    # 技能不允许重复：手建、JD 导入、批量导入都走这个端点，在这里拦一次就全覆盖
+    result = await db.execute(select(Skill.name))
+    existing = {normalize_skill_name(n) for (n,) in result.all()}
+    if normalize_skill_name(data.name) in existing:
+        raise HTTPException(status_code=409, detail=f"技能库里已有「{data.name}」，不能重复添加")
+
     skill = Skill(**data.model_dump())
     db.add(skill)
     await db.commit()
@@ -400,21 +411,6 @@ async def create_learning_plan(skill_id: int, data: LearningPlanRequest, db: Asy
 # 已删除 POST /{skill_id}/proficiency-from-steps：
 # 它把「康奈尔笔记字数启发式」当成自评写进 skill.proficiency，是假数据来源。
 # 笔记完成度只在前端本地算分展示，不落库（见 design/2026-10-03 技能模块设计纪要 ①）。
-
-
-@router.post("/{skill_id}/import", response_model=SkillResponse)
-async def import_skill_from_jd(skill_id: int, data: SkillUpdate, db: AsyncSession = Depends(get_db)):
-    """从 JD 分析导入技能到技能库（更新分类/来源）"""
-    result = await db.execute(select(Skill).where(Skill.id == skill_id))
-    skill = result.scalar_one_or_none()
-    if not skill:
-        raise HTTPException(status_code=404, detail="技能不存在")
-
-    for key, value in data.model_dump(exclude_unset=True).items():
-        setattr(skill, key, value)
-    if not skill.source:
-        skill.source = "JD分析导入"
-
-    await db.commit()
-    await db.refresh(skill)
-    return await _resp_with_summary(skill, db)
+#
+# 另有 POST /{skill_id}/import（"从 JD 导入技能"，实际只改分类/来源）也被删除：
+# 全仓零调用者，名字还容易和「新建技能」搞混 —— 导入技能走的就是 POST /api/skills。

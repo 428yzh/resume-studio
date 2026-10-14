@@ -17,6 +17,20 @@ class TestSkills:
         assert data["name"] == "React"
         assert data["category"] == "前端"
 
+    async def test_create_duplicate_skill_rejected(self, client):
+        """TC-SKILL-005: 同名技能不允许重复 —— 归一化（去空白 + 忽略大小写）后比对，命中 409"""
+        await client.post("/api/skills", json={"name": "React", "category": "前端"})
+
+        resp = await client.post("/api/skills", json={"name": "React", "category": "前端"})
+        assert resp.status_code == 409
+        assert "不能重复" in resp.json()["detail"]
+
+        resp = await client.post("/api/skills", json={"name": "  react ", "category": "前端"})
+        assert resp.status_code == 409
+
+        resp = await client.get("/api/skills")
+        assert len(resp.json()) == 1  # 只有最初那条
+
     async def test_list_skills(self, client):
         """TC-SKILL-002: GET /api/skills 列出技能"""
         await client.post("/api/skills", json={"name": "React", "category": "前端"})
