@@ -644,7 +644,7 @@ export default function ResumeEditor() {
             })}
 
             {extraSections.length > 0 && (
-              <details className="bg-canvas rounded-xl border border-dashed border-hairline p-4">
+              <details open className="bg-canvas rounded-xl border border-dashed border-hairline p-4">
                 <summary className="text-sm font-medium text-blue cursor-pointer select-none">
                   + 添加区块
                 </summary>
