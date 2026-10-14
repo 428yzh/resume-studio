@@ -1324,6 +1324,47 @@ def _default_jd_analysis(jd_text: str) -> dict:
     }
 
 
+# 2020年6月15日 / 2020年6月 / 2020.6 / 2020/6 / 2020-6 / 2020
+_DATE_RE = re.compile(r"^\s*(\d{4})\s*[-./年]?\s*(\d{1,2})?\s*[-./月]?\s*(\d{1,2})?\s*[日号]?\s*$")
+_PRESENT_RE = re.compile(r"^(至今|现在|今|present|now)$", re.I)
+
+
+def _normalize_date(value) -> str:
+    """日期归一成 YYYY-MM-DD，缺月日补 01；解析不了（如年份区间、乱文）原样返回。
+
+    前端的 <input type="date"> 只认 YYYY-MM-DD，其它写法渲染成空白且不报错 ——
+    这就是「导入简历年月日无法解析」的机制。"""
+    m = _DATE_RE.match(str(value).strip())
+    if not m:
+        return value
+    mo, day = int(m.group(2) or 1), int(m.group(3) or 1)
+    if not (1 <= mo <= 12 and 1 <= day <= 31):
+        return value  # 像 2019-2020 这种年份区间被正则吃进来的，别编出 2019-20-20
+    return f"{m.group(1)}-{mo:02d}-{day:02d}"
+
+
+def _normalize_resume_dates(result: dict) -> dict:
+    """对 AI 解析出的 sections 做一遍确定性日期归一（提示词约束之外的兜底）。"""
+    sections = result.get("sections") or {}
+    for key, fields in (
+        ("experience", ("start_date", "end_date")),
+        ("education", ("start_date", "end_date")),
+        ("certifications", ("date",)),
+    ):
+        for item in sections.get(key) or []:
+            if not isinstance(item, dict):
+                continue
+            for f in fields:
+                if item.get(f):
+                    item[f] = _normalize_date(item[f])
+    # 「至今」不是日期：端日期清空并勾上「在职中」（只有 experience 有 current 字段）
+    for item in sections.get("experience") or []:
+        if isinstance(item, dict) and _PRESENT_RE.match(str(item.get("end_date") or "").strip()):
+            item["end_date"] = ""
+            item["current"] = True
+    return result
+
+
 async def parse_resume_from_text(text: str) -> dict:
     """AI 解析简历文本为结构化 sections 数据"""
     client = _get_client()
@@ -1374,6 +1415,8 @@ async def parse_resume_from_text(text: str) -> dict:
 - proficiency 可选值: basic, conversational, fluent, native
 - id 格式: 使用 "imported_1", "imported_2" 递增编号
 - 字段缺失时用空字符串或空数组
+- 日期一律写成 YYYY-MM-DD（如 2020-06-15）；原文只有年月补 01（2020 年 6 月 → 2020-06-01），只有年份补 01-01
+- 在职/在读：end_date 填空字符串，experience 另把 "current" 设为 true，不要写「至今」
 - 只返回 JSON，不要多余文字"""
 
     user_prompt = f"简历文本：\n{text}"
@@ -1391,7 +1434,7 @@ async def parse_resume_from_text(text: str) -> dict:
             response_format={"type": "json_object"},
         )
         result = json.loads(response.choices[0].message.content)
-        return result
+        return _normalize_resume_dates(result)
     except (json.JSONDecodeError, AttributeError, KeyError, APIConnectionError, APIError):
         return _default_parsed_resume(text)
 
