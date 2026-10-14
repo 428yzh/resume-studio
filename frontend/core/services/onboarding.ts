@@ -29,8 +29,8 @@ export function markTourSeen(): void {
   }
 }
 
-/** 认路（配 key + 三个板块）在前，最后一步落在「真正要点的那个按钮」上收尾；每步只说一件事。 */
-export function buildTourSteps(aiMissing: boolean): TourStepDef[] {
+/** 认路（三个板块）在前，最后一步落在「真正要点的那个按钮」上收尾；每步只说一件事。 */
+export function buildTourSteps(): TourStepDef[] {
   const steps: TourStepDef[] = [
     {
       anchor: null,
@@ -40,15 +40,6 @@ export function buildTourSteps(aiMissing: boolean): TourStepDef[] {
       align: "center",
     },
   ];
-  if (aiMissing) {
-    steps.push({
-      anchor: "nav-settings",
-      title: "先配置 AI 服务",
-      body: "润色、JD 分析、出题、讲解全靠它。填一个 API key 就行，1 分钟搞定，保存后立即生效。",
-      side: "bottom",
-      align: "end",
-    });
-  }
   steps.push(
     {
       anchor: "nav-jd",

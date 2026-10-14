@@ -22,11 +22,6 @@ test.describe("Navigation", () => {
     await page.getByRole("link", { name: "技能库" }).click();
     await expect(page.getByRole("heading", { name: "技能库", exact: true })).toBeVisible();
 
-    // Settings（右上角入口；只读访问，不保存 key，避免动开发库里的真配置）
-    await page.getByRole("link", { name: /^设置$/ }).click();
-    await expect(page.getByRole("heading", { name: "设置", exact: true })).toBeVisible();
-    await expect(page.getByText("AI 服务", { exact: true })).toBeVisible();
-
     // Back to resume list
     await page.getByRole("link", { name: "简历管理" }).click();
     await expect(page.getByRole("heading", { name: "我的简历", exact: true })).toBeVisible();

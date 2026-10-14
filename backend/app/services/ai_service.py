@@ -33,12 +33,6 @@ def _get_client() -> Optional[AsyncOpenAI]:
     return _client
 
 
-def reset_client() -> None:
-    """设置页换 key 后清缓存：_client 是懒加载单例，不清就一直用旧 key。"""
-    global _client
-    _client = None
-
-
 # ─── 单点补丁：统一审计 + 防注入（L1 声明/定界符 + L2 注入检测） ──
 # 包装 chat.completions.create：feynman.py 也走 _get_client()，自动被覆盖；
 # 未来新增 AI 调用自动受保护，无需改调用点。_original_create 由 _patch_audit 捕获。
