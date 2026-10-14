@@ -11,6 +11,7 @@ from app.database.connection import get_db
 from app.models.skill import Skill, LearningResource, InterviewQuestion, SkillNote
 from app.schemas.skill import (
     SkillCreate, SkillUpdate, SkillResponse,
+    SkillBulkRequest, SkillBulkResponse,
     LearningResourceCreate, LearningResourceUpdate, LearningResourceResponse,
     InterviewQuestionCreate, InterviewQuestionUpdate, InterviewQuestionResponse,
     SkillNoteUpsert, SkillNoteResponse, NoteChatRequest,
@@ -43,6 +44,28 @@ async def create_skill(data: SkillCreate, db: AsyncSession = Depends(get_db)):
     await db.commit()
     await db.refresh(skill)
     return skill
+
+
+@router.post("/bulk", response_model=SkillBulkResponse)
+async def bulk_import_skills(data: SkillBulkRequest, db: AsyncSession = Depends(get_db)):
+    """JD 技术栈一键导入。已有的跳过而不是 409 —— 批量场景让整批失败太钝。
+
+    同一套查重规则（normalize_skill_name），批内也去重：勾了「React / react」只建一条。
+    """
+    existing = {normalize_skill_name(n) for (n,) in (await db.execute(select(Skill.name))).all()}
+    created: list[str] = []
+    skipped: list[str] = []
+    for item in data.items:
+        key = normalize_skill_name(item.name)
+        if key in existing:
+            skipped.append(item.name)
+            continue
+        existing.add(key)
+        db.add(Skill(**item.model_dump()))
+        created.append(item.name)
+    if created:
+        await db.commit()
+    return {"created": created, "skipped": skipped}
 
 
 @router.get("", response_model=list[SkillResponse])

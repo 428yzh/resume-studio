@@ -24,10 +24,17 @@ interface SkillQuestions {
   questions: { question: string; difficulty: string; answer_hint: string }[];
 }
 
+/** 与后端 app/api/skills.py::normalize_skill_name 同一规则（改一边就得改另一边）——
+ *  用来判断技术栈里哪些已经在技能库里 */
+const normSkillName = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+
 export default function JDAnalysis() {
-  const { currentAnalysis, analyses, loading, error, analyzeJD, fetchAnalyses, fetchAnalysis, importSkillFromJD } = useSkillStore();
+  const { currentAnalysis, analyses, loading, error, analyzeJD, fetchAnalyses, fetchAnalysis, skills, fetchSkills } = useSkillStore();
   const navigate = useNavigate();
-  const [importedSkills, setImportedSkills] = useState<Set<string>>(new Set());
+  /** 勾选待批量导入的技术（键是技术名） */
+  const [selectedTechs, setSelectedTechs] = useState<Set<string>>(new Set());
+  const [importing, setImporting] = useState(false);
+  const [importMsg, setImportMsg] = useState("");
   /** 这份 JD 的专属题（出题时勾了它、题落 jd_analysis_id 的那些） */
   const [jdQuestions, setJdQuestions] = useState<Question[]>([]);
 
@@ -54,6 +61,7 @@ export default function JDAnalysis() {
 
   useEffect(() => {
     fetchAnalyses();
+    fetchSkills();  // 「已导入」按技能库实际列表判定，不是进页面点过几次
 
     // Parse URL params for BOSS extension import
     const params = new URLSearchParams(window.location.search);
@@ -88,6 +96,9 @@ export default function JDAnalysis() {
   // JD 专属题：切分析记录就重拉。直接从接口拿而不是塞 store —— 只有这个页面用
   const analysisId = currentAnalysis?.id;
   useEffect(() => {
+    // 换了一份 JD，之前的勾选和导入提示就不再对应它了
+    setSelectedTechs(new Set());
+    setImportMsg("");
     if (!analysisId) {
       setJdQuestions([]);
       return;
@@ -217,6 +228,46 @@ export default function JDAnalysis() {
   const analysisResult: AnalysisResult | null = currentAnalysis
     ? (currentAnalysis.analysis_result as AnalysisResult)
     : null;
+
+  const importedNames = new Set(skills.map((s) => normSkillName(s.name)));
+  /** 能勾的只有还没导入的（已导入的行复选框是禁用+选中态，只是保持左对齐） */
+  const importable = (currentAnalysis?.tech_stack ?? []).filter((t) => !importedNames.has(normSkillName(t.name)));
+  const allSelected = importable.length > 0 && importable.every((t) => selectedTechs.has(t.name));
+
+  const toggleTech = (name: string) => {
+    setSelectedTechs((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  };
+
+  const handleBulkImport = async () => {
+    if (!currentAnalysis) return;
+    const toImport = currentAnalysis.tech_stack.filter((t) => selectedTechs.has(t.name));
+    if (toImport.length === 0) return;
+    setImporting(true);
+    setImportMsg("");
+    try {
+      const source = `JD分析: ${currentAnalysis.company || currentAnalysis.title || currentAnalysis.position || "未知"}`;
+      const result = await api.post<{ created: string[]; skipped: string[] }>("/api/skills/bulk", {
+        items: toImport.map((t) => ({ name: t.name, category: t.category, source })),
+      });
+      await fetchSkills();  // 「已导入」= 技能库实际列表，导完必须刷新
+      setSelectedTechs(new Set());
+      setImportMsg(
+        result.skipped.length
+          ? `已导入 ${result.created.length} 项，跳过已存在的 ${result.skipped.length} 项`
+          : `已导入 ${result.created.length} 项`
+      );
+    } catch {
+      setImportMsg("导入失败，请重试");
+    } finally {
+      setImporting(false);
+    }
+  };
+
 
   const getCategoryColor = (category: string) => {
     switch (category) {
@@ -598,38 +649,62 @@ export default function JDAnalysis() {
 
               {/* Tech stack */}
               <div className="bg-canvas rounded-xl border border-hairline p-5 transition-all duration-200 hover:border-blue/20" style={entrance(mounted, 0.15)}>
-                <h3 className="font-semibold text-sm text-ink mb-4">技术栈分析</h3>
+                <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
+                  <h3 className="font-semibold text-sm text-ink">技术栈分析</h3>
+                  {currentAnalysis.tech_stack.length > 0 && (
+                    <div className="flex items-center gap-3">
+                      <label className="flex items-center gap-1.5 text-xs text-slate cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={allSelected}
+                          disabled={importable.length === 0}
+                          onChange={() => setSelectedTechs(allSelected ? new Set() : new Set(importable.map((t) => t.name)))}
+                          className="accent-blue disabled:opacity-40"
+                        />
+                        全选
+                      </label>
+                      <button
+                        onClick={handleBulkImport}
+                        disabled={selectedTechs.size === 0 || importing}
+                        className="bg-blue text-white rounded-full px-3 py-1.5 text-xs font-semibold hover:bg-blue/90 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+                      >
+                        {importing ? "导入中..." : `导入选中 (${selectedTechs.size})`}
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {importMsg && <p className="text-xs text-slate mb-3">{importMsg}</p>}
                 {currentAnalysis.tech_stack.length > 0 ? (
                   <div className="space-y-1">
-                    {currentAnalysis.tech_stack.map((tech, i) => (
+                    {currentAnalysis.tech_stack.map((tech, i) => {
+                      const imported = importedNames.has(normSkillName(tech.name));
+                      return (
                       <div key={i} style={{ opacity: 0, animation: `fade-in 0.3s ease-out ${0.2 + 0.05 * i}s forwards` }}>
                         <div className="flex items-center justify-between px-3 py-2.5 rounded-lg hover:bg-surface/80 hover:translate-x-0.5 transition-all duration-200">
-                          <button
-                            onClick={() => handleLoadQuestions(tech.name, tech.category, tech.required_level)}
-                            className="flex items-center gap-2 min-w-0 text-left flex-1"
-                          >
-                            <span className="font-medium text-sm text-charcoal">{tech.name}</span>
-                            <span className={`text-xs rounded-full px-2 py-0.5 ${getCategoryColor(tech.category)}`}>
-                              {tech.category}
-                            </span>
-                            <span className={`text-xs ${getLevelColor(tech.required_level)}`}>
-                              {tech.required_level}
-                            </span>
-                          </button>
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <input
+                              type="checkbox"
+                              checked={imported || selectedTechs.has(tech.name)}
+                              disabled={imported}
+                              onChange={() => toggleTech(tech.name)}
+                              className="accent-blue shrink-0 disabled:opacity-40"
+                              title={imported ? "已在技能库" : "勾选后可批量导入技能库"}
+                            />
+                            <button
+                              onClick={() => handleLoadQuestions(tech.name, tech.category, tech.required_level)}
+                              className="flex items-center gap-2 min-w-0 text-left"
+                            >
+                              <span className="font-medium text-sm text-charcoal">{tech.name}</span>
+                              <span className={`text-xs rounded-full px-2 py-0.5 ${getCategoryColor(tech.category)}`}>
+                                {tech.category}
+                              </span>
+                              <span className={`text-xs ${getLevelColor(tech.required_level)}`}>
+                                {tech.required_level}
+                              </span>
+                            </button>
+                          </div>
                           <div className="flex items-center gap-2 shrink-0">
-                            {importedSkills.has(tech.name) ? (
-                              <span className="text-xs text-green font-medium">已导入</span>
-                            ) : (
-                              <button
-                                onClick={async () => {
-                                  const skill = await importSkillFromJD(tech.name, tech.category, `JD分析: ${currentAnalysis.company || currentAnalysis.title || currentAnalysis.position || '未知'}`);
-                                  if (skill) setImportedSkills((prev) => new Set(prev).add(tech.name));
-                                }}
-                                className="text-xs text-blue hover:text-blue/80 font-medium transition-colors"
-                              >
-                                + 导入
-                              </button>
-                            )}
+                            {imported && <span className="text-xs text-green font-medium">已导入</span>}
                             {skillQuestions[tech.name] && (
                               <span className="text-xs text-muted">已加载</span>
                             )}
@@ -677,7 +752,8 @@ export default function JDAnalysis() {
                           </div>
                         )}
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 ) : (
                   <p className="text-sm text-muted">配置 DEEPSEEK_API_KEY 后自动分析技术栈</p>
@@ -756,8 +832,8 @@ export default function JDAnalysis() {
                 <div className="bg-blue-light/50 border border-blue/20 rounded-xl p-5 transition-all duration-200 hover:border-blue/40" style={entrance(mounted, 0.25)}>
                   <h3 className="font-semibold text-sm text-blue mb-2">下一步</h3>
                   <p className="text-sm text-slate mb-3">
-                    点击技术名称旁的 <strong>+ 导入</strong> 将需要的技术添加到技能库。
-                    已导入的技术可在 <a href="/skills" className="text-blue underline">技能库</a> 中查看学习资源和 AI 学习计划。
+                    勾选技术栈里需要练的技术（可「全选」），点 <strong>导入选中</strong> 一次加进技能库。
+                    导入后到 <a href="/skills" className="text-blue underline">技能库</a> 里生成知识图谱、刷题和记笔记。
                   </p>
                 </div>
               )}

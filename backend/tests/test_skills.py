@@ -31,6 +31,24 @@ class TestSkills:
         resp = await client.get("/api/skills")
         assert len(resp.json()) == 1  # 只有最初那条
 
+    async def test_bulk_import_skips_existing(self, client):
+        """TC-SKILL-006: JD 技术栈批量导入 —— 已有的跳过不报错，批内同名只建一条"""
+        await client.post("/api/skills", json={"name": "React", "category": "前端"})
+
+        resp = await client.post("/api/skills/bulk", json={"items": [
+            {"name": "React", "category": "前端", "source": "JD"},
+            {"name": "Vue", "category": "前端", "source": "JD"},
+            {"name": " vue ", "category": "前端", "source": "JD"},  # 批内归一化后与上一条同名
+            {"name": "Docker", "category": "运维", "source": "JD"},
+        ]})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["created"] == ["Vue", "Docker"]
+        assert data["skipped"] == ["React", " vue "]
+
+        names = {s["name"] for s in (await client.get("/api/skills")).json()}
+        assert names == {"React", "Vue", "Docker"}
+
     async def test_list_skills(self, client):
         """TC-SKILL-002: GET /api/skills 列出技能"""
         await client.post("/api/skills", json={"name": "React", "category": "前端"})

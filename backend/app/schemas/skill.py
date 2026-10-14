@@ -12,6 +12,23 @@ class SkillCreate(BaseModel):
     notes: str = ""
 
 
+class SkillBulkItem(BaseModel):
+    """JD 技术栈批量导入的一条。只收 name/category/source ——
+    批量场景不会有自评/备注，别让 payload 顺手把 proficiency 塞进来。"""
+    name: str
+    category: str = ""
+    source: str = ""
+
+
+class SkillBulkRequest(BaseModel):
+    items: list[SkillBulkItem]
+
+
+class SkillBulkResponse(BaseModel):
+    created: list[str]
+    skipped: list[str]
+
+
 class SkillUpdate(BaseModel):
     name: Optional[str] = None
     category: Optional[str] = None

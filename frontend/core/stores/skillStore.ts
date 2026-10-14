@@ -58,7 +58,6 @@ interface SkillState {
   generateGraph: (skillId: number) => Promise<void>;
   fetchNotes: (skillId: number) => Promise<SkillNote[]>;
   saveNote: (skillId: number, unitKey: string, cornell: string) => Promise<void>;
-  importSkillFromJD: (name: string, category: string, source: string) => Promise<Skill | null>;
 }
 
 export const useSkillStore = create<SkillState>((set) => ({
@@ -354,16 +353,5 @@ export const useSkillStore = create<SkillState>((set) => ({
       notes: [...s.notes.filter((n) => n.unit_key !== unitKey), saved],
       notesSkillId: skillId,
     }));
-  },
-
-  importSkillFromJD: async (name: string, category: string, source: string) => {
-    try {
-      const skill = await api.post<Skill>("/api/skills", { name, category, source });
-      set((s) => ({ skills: [skill, ...s.skills] }));
-      return skill;
-    } catch (e) {
-      set({ error: (e as Error).message });
-      return null;
-    }
   },
 }));
