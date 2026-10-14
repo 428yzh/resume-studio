@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.database.connection import init_db
-from app.seed import seed_templates
+from app.seed import seed_templates, migrate_template_section_keys
 from app.api.health import router as health_router
 from app.api.resumes import router as resume_router
 from app.api.templates import router as template_router
@@ -29,6 +29,7 @@ if not _ai_logger.handlers:
 async def lifespan(app: FastAPI):
     await init_db()
     await seed_templates()  # 空库补齐 3 套模板（幂等）；Docker 全新卷首次启动就靠它
+    await migrate_template_section_keys()  # 老库模板的旧 section key（幂等）
     yield
 
 

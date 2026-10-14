@@ -17,7 +17,7 @@ TEMPLATES = [
                 {"key": "education", "title": "教育背景", "required": True, "max_length": 500, "hint": "学校、专业、学位、时间"},
                 {"key": "skills", "title": "专业技能", "required": True, "max_length": 1000, "hint": "分类列出技术栈和熟练程度"},
                 {"key": "projects", "title": "项目经历", "required": False, "max_length": 2000, "hint": "挑选2-3个最有代表性的项目"},
-                {"key": "certificates", "title": "证书荣誉", "required": False, "max_length": 500, "hint": "相关证书和荣誉奖项"},
+                {"key": "certifications", "title": "证书荣誉", "required": False, "max_length": 500, "hint": "相关证书和荣誉奖项"},
             ],
             "style": {"font": "DM Sans", "primary_color": "#1456f0", "layout": "classic"}
         }
@@ -48,12 +48,41 @@ TEMPLATES = [
                 {"key": "experience", "title": "工作经历", "required": True, "max_length": 3000, "hint": "展示设计成果和业务影响"},
                 {"key": "education", "title": "教育背景", "required": True, "max_length": 500, "hint": "学校、专业"},
                 {"key": "skills", "title": "工具技能", "required": True, "max_length": 800, "hint": "设计工具和技术栈"},
-                {"key": "portfolio", "title": "作品精选", "required": False, "max_length": 2000, "hint": "链接或描述代表性设计项目"},
+                {"key": "projects", "title": "作品精选", "required": False, "max_length": 2000, "hint": "链接或描述代表性设计项目"},
             ],
             "style": {"font": "DM Sans", "primary_color": "#a855f7", "layout": "creative"}
         }
     },
 ]
+
+
+# 老库模板里用过这两个 key，前端只认 certifications / projects（SECTION_FORM_CONFIGS），
+# 切到这些模板时区块有标题却是空卡 —— 建库时的 key 写错了，seed 只填空表救不了老库。
+_TEMPLATE_KEY_FIXES = {"certificates": "certifications", "portfolio": "projects"}
+
+
+async def migrate_template_section_keys():
+    """幂等：把已落库模板 structure 里的旧 section key 改写成前端认的 key。"""
+    async with async_session() as session:
+        from sqlalchemy import select
+        result = await session.execute(select(ResumeTemplate))
+        changed = 0
+        for t in result.scalars().all():
+            try:
+                structure = json.loads(t.structure or "{}")
+            except (ValueError, TypeError):
+                continue
+            hit = False
+            for sec in structure.get("sections") or []:
+                if sec.get("key") in _TEMPLATE_KEY_FIXES:
+                    sec["key"] = _TEMPLATE_KEY_FIXES[sec["key"]]
+                    hit = True
+            if hit:
+                t.structure = json.dumps(structure, ensure_ascii=False)
+                changed += 1
+        if changed:
+            await session.commit()
+            print(f"已迁移 {changed} 个模板的旧 section key")
 
 
 async def seed_templates():

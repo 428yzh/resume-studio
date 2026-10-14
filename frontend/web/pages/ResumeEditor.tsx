@@ -217,6 +217,7 @@ export default function ResumeEditor() {
       } else if (currentResume) {
         await updateResume(currentResume.id, {
           title,
+          template_id: selectedTemplateId, // 不带的话切模板保存后刷新就回到旧模板
           sections: sectionContents,
           target_company: targetCompany,
           target_position: targetPosition,
@@ -683,15 +684,22 @@ export default function ResumeEditor() {
               <div className="space-y-3">
                 <div>
                   <label className="text-xs text-muted block mb-1">切换模板</label>
-                  <select
-                    value={selectedTemplateId}
-                    onChange={(e) => handleTemplateChange(Number(e.target.value))}
-                    className="w-full border border-hairline rounded-lg px-3 py-2 text-sm outline-none focus:border-blue transition-colors bg-canvas"
-                  >
-                    {templates.map((t) => (
-                      <option key={t.id} value={t.id}>{t.name}</option>
-                    ))}
-                  </select>
+                  {templates.length === 0 ? (
+                    <p className="text-xs text-slate">
+                      模板列表没加载出来。
+                      <button onClick={() => fetchTemplates()} className="text-blue hover:underline ml-1">重试</button>
+                    </p>
+                  ) : (
+                    <select
+                      value={selectedTemplateId}
+                      onChange={(e) => handleTemplateChange(Number(e.target.value))}
+                      className="w-full border border-hairline rounded-lg px-3 py-2 text-sm outline-none focus:border-blue transition-colors bg-canvas"
+                    >
+                      {templates.map((t) => (
+                        <option key={t.id} value={t.id}>{t.name}</option>
+                      ))}
+                    </select>
+                  )}
                 </div>
                 <div className="flex justify-between text-sm">
                   <span className="text-slate">区块数</span>
