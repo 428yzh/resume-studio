@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database.connection import get_db
 from app.models.skill import Skill
-from app.services.ai_service import polish_resume, polish_resume_stream, generate_learning_guide, explain_topic, generate_cornell_prompts, _find_nodes, _render_graph_for_prompt
+from app.services.ai_service import polish_resume, polish_resume_stream, generate_skill_questions, explain_topic, generate_cornell_prompts, _find_nodes, _render_graph_for_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -44,16 +44,14 @@ class CornellPromptsRequest(BaseModel):
     required_level: str = "了解"
 
 
-class LearningGuideRequest(BaseModel):
+class SkillQuestionsRequest(BaseModel):
     tech_name: str
     category: str = ""
     required_level: str = "了解"
 
 
-class LearningGuideResponse(BaseModel):
-    learning_path: list[dict]
-    resources: list[dict] = []
-    interview_questions: list[dict] = []
+class SkillQuestionsResponse(BaseModel):
+    questions: list[dict]
 
 
 @router.post("/polish", response_model=PolishResponse)
@@ -136,10 +134,10 @@ async def cornell_prompts_endpoint(data: CornellPromptsRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/learning-guide", response_model=LearningGuideResponse)
-async def learning_guide_endpoint(data: LearningGuideRequest):
+@router.post("/skill-questions", response_model=SkillQuestionsResponse)
+async def skill_questions_endpoint(data: SkillQuestionsRequest):
     try:
-        result = await generate_learning_guide(data.tech_name, data.category, data.required_level)
-        return LearningGuideResponse(**result)
+        result = await generate_skill_questions(data.tech_name, data.category, data.required_level)
+        return SkillQuestionsResponse(**result)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"生成学习指引失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"生成面试题失败: {str(e)}")

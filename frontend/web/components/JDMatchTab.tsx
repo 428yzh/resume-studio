@@ -6,13 +6,13 @@ import type { Sections } from "@core/models/section";
 import type { GapAnalysis } from "@core/models/jd";
 import AIErrorBox from "@web/components/AIErrorBox";
 import AnimatedNumber from "@web/components/AnimatedNumber";
-import { isUnavailable, hasUnavailableField } from "@core/services/aiDegrade";
+import { hasUnavailableField } from "@core/services/aiDegrade";
+import { cacheGetJSON, cacheSet, questionsCacheKey } from "@core/services/localCache";
 import { useEntrance, entrance } from "@web/hooks/useEntrance";
 
-interface LearningGuide {
-  learning_path: { step: number; title: string; description: string; estimated_hours: number }[];
-  resources?: { title: string; url: string; type: string }[];
-  interview_questions: { question: string; difficulty: string; answer_hint: string }[];
+/** 点击技能名加载的内容：由易到难的面试题（与 JD 分析页同一份缓存） */
+interface SkillQuestions {
+  questions: { question: string; difficulty: string; answer_hint: string }[];
 }
 
 interface Props {
@@ -28,9 +28,9 @@ export default function JDMatchTab({ resumeId, sections, targetPosition, targetC
   const [jdText, setJdText] = useState("");
   const [gap, setGap] = useState<GapAnalysis | null>(null);
   const [jdError, setJdError] = useState("");
-  const [learningGuides, setLearningGuides] = useState<Record<string, LearningGuide>>({});
-  const [guideErrors, setGuideErrors] = useState<Record<string, string>>({});
-  const [loadingGuide, setLoadingGuide] = useState<string | null>(null);
+  const [skillQuestions, setSkillQuestions] = useState<Record<string, SkillQuestions>>({});
+  const [questionsErrors, setQuestionsErrors] = useState<Record<string, string>>({});
+  const [loadingQuestions, setLoadingQuestions] = useState<string | null>(null);
   const [activeTech, setActiveTech] = useState<string | null>(null);
   const { mounted } = useEntrance();
 
@@ -56,16 +56,19 @@ export default function JDMatchTab({ resumeId, sections, targetPosition, targetC
     }
   };
 
-  const handleLoadGuide = async (techName: string, category: string, requiredLevel: string = "了解") => {
-    if (learningGuides[techName] && !hasUnavailableField(learningGuides[techName])) {
+  const handleLoadQuestions = async (techName: string, category: string, requiredLevel: string = "了解") => {
+    // 已有内容（内存或 localStorage）直接展开，不再调 AI
+    const cached = skillQuestions[techName] ?? cacheGetJSON<SkillQuestions>(questionsCacheKey(techName, requiredLevel));
+    if (cached && !hasUnavailableField(cached)) {
+      if (!skillQuestions[techName]) setSkillQuestions((prev) => ({ ...prev, [techName]: cached }));
       setActiveTech(activeTech === techName ? null : techName);
       return;
     }
-    setLoadingGuide(techName);
+    setLoadingQuestions(techName);
     setActiveTech(techName);
-    setGuideErrors((prev) => { const n = { ...prev }; delete n[techName]; return n; });
+    setQuestionsErrors((prev) => { const n = { ...prev }; delete n[techName]; return n; });
     try {
-      const resp = await fetch("/api/ai/learning-guide", {
+      const resp = await fetch("/api/ai/skill-questions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tech_name: techName, category, required_level: requiredLevel }),
@@ -74,17 +77,18 @@ export default function JDMatchTab({ resumeId, sections, targetPosition, targetC
         const data = await resp.json();
         // 降级内容不当作已加载：显示内联错误 + 重试，避免「重新生成」死按钮
         if (hasUnavailableField(data)) {
-          setGuideErrors((prev) => ({ ...prev, [techName]: "AI 服务暂不可用，请稍后再试" }));
+          setQuestionsErrors((prev) => ({ ...prev, [techName]: "AI 服务暂不可用，请稍后再试" }));
         } else {
-          setLearningGuides((prev) => ({ ...prev, [techName]: data }));
+          setSkillQuestions((prev) => ({ ...prev, [techName]: data }));
+          cacheSet(questionsCacheKey(techName, requiredLevel), JSON.stringify(data));
         }
       } else {
-        setGuideErrors((prev) => ({ ...prev, [techName]: "加载失败，请稍后重试" }));
+        setQuestionsErrors((prev) => ({ ...prev, [techName]: "加载失败，请稍后重试" }));
       }
     } catch {
-      setGuideErrors((prev) => ({ ...prev, [techName]: "加载失败，请稍后重试" }));
+      setQuestionsErrors((prev) => ({ ...prev, [techName]: "加载失败，请稍后重试" }));
     } finally {
-      setLoadingGuide(null);
+      setLoadingQuestions(null);
     }
   };
 
@@ -247,7 +251,7 @@ export default function JDMatchTab({ resumeId, sections, targetPosition, targetC
                 {gap.missing_skills.map((skill, i) => (
                   <div key={i} style={{ opacity: 0, animation: `fade-in 0.3s ease-out ${0.35 + 0.04 * i}s forwards` }}>
                     <button
-                      onClick={() => handleLoadGuide(skill.name, skill.category, skill.required_level)}
+                      onClick={() => handleLoadQuestions(skill.name, skill.category, skill.required_level)}
                       className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg hover:bg-surface/80 hover:translate-x-0.5 transition-all duration-200 text-left"
                     >
                       <div className="flex items-center gap-2 min-w-0">
@@ -258,61 +262,36 @@ export default function JDMatchTab({ resumeId, sections, targetPosition, targetC
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <span className="text-xs text-red/70">{skill.required_level}</span>
-                        {learningGuides[skill.name] && (
+                        {skillQuestions[skill.name] && (
                           <span className="text-xs text-muted">已加载</span>
                         )}
-                        {loadingGuide === skill.name && (
+                        {loadingQuestions === skill.name && (
                           <span className="text-xs text-blue">加载中...</span>
                         )}
                       </div>
                     </button>
 
-                    {/* Learning guide details */}
+                    {/* 由易到难的面试题（服务端已按难度排好序） */}
                     {activeTech === skill.name && (
                       <div className="ml-4 pl-4 border-l-2 border-blue/20 space-y-4 pb-3 pt-2">
-                        {guideErrors[skill.name] ? (
+                        {questionsErrors[skill.name] ? (
                           <div className="bg-red-light/30 rounded-lg border border-red/20 px-4 py-3">
-                            <p className="text-sm text-red mb-2">{guideErrors[skill.name]}</p>
+                            <p className="text-sm text-red mb-2">{questionsErrors[skill.name]}</p>
                             <button
-                              onClick={() => handleLoadGuide(skill.name, skill.category, skill.required_level)}
-                              disabled={loadingGuide === skill.name}
+                              onClick={() => handleLoadQuestions(skill.name, skill.category, skill.required_level)}
+                              disabled={loadingQuestions === skill.name}
                               className="text-xs bg-blue text-white rounded-full px-4 py-1.5 font-medium hover:bg-blue/90 transition-colors disabled:opacity-50"
                             >
-                              {loadingGuide === skill.name ? "重试中..." : "重试"}
+                              {loadingQuestions === skill.name ? "重试中..." : "重试"}
                             </button>
                           </div>
-                        ) : learningGuides[skill.name] ? (
-                          <>
-                        {learningGuides[skill.name].learning_path.length > 0 && (
-                          <div>
-                            <h4 className="text-xs font-semibold text-ink mb-2">学习路径</h4>
-                            <div className="space-y-2">
-                              {learningGuides[skill.name].learning_path.filter((s) => !isUnavailable(s.description ?? "")).map((step) => (
-                                <div key={step.step} className="flex items-start gap-3">
-                                  <span className="w-5 h-5 rounded-full bg-blue text-white text-xs flex items-center justify-center shrink-0 mt-0.5">
-                                    {step.step}
-                                  </span>
-                                  <div className="min-w-0">
-                                    <p className="text-sm font-medium text-charcoal">{step.title}</p>
-                                    <p className="text-xs text-slate">{step.description}</p>
-                                    {step.estimated_hours > 0 && (
-                                      <p className="text-xs text-muted mt-0.5">预估 {step.estimated_hours} 小时</p>
-                                    )}
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {learningGuides[skill.name].interview_questions.length > 0 && (
-                          <div>
-                            <h4 className="text-xs font-semibold text-ink mb-2">面试题</h4>
+                        ) : skillQuestions[skill.name] ? (
+                          (skillQuestions[skill.name].questions ?? []).length > 0 ? (
                             <div className="space-y-1.5">
-                              {learningGuides[skill.name].interview_questions.map((q, idx) => (
+                              {skillQuestions[skill.name].questions.map((q, idx) => (
                                 <details key={idx} className="bg-surface/50 rounded-lg border border-hairline">
                                   <summary className="px-3 py-2 text-sm text-charcoal cursor-pointer flex items-center gap-2">
-                                    <span className={`text-xs rounded-full px-1.5 py-0.5 font-medium ${getDifficultyColor(q.difficulty)}`}>
+                                    <span className={`text-xs rounded-full px-1.5 py-0.5 font-medium shrink-0 ${getDifficultyColor(q.difficulty)}`}>
                                       {getDifficultyLabel(q.difficulty)}
                                     </span>
                                     {q.question}
@@ -323,9 +302,9 @@ export default function JDMatchTab({ resumeId, sections, targetPosition, targetC
                                 </details>
                               ))}
                             </div>
-                          </div>
-                        )}
-                          </>
+                          ) : (
+                            <p className="text-xs text-muted">没生成出题目，点技能名重试。</p>
+                          )
                         ) : null}
                       </div>
                     )}

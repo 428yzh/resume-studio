@@ -6,6 +6,7 @@ import MarkdownContent from "./MarkdownContent";
 import { contentHighlightKey } from "@core/services/highlights";
 import { isUnavailable } from "@core/services/aiDegrade";
 import { findCornell, loadCornellFromStorage } from "@core/services/scoring";
+import { cacheGet, cacheSet } from "@core/services/localCache";
 import { useSkillStore } from "@core/stores/skillStore";
 import { useChatStore, chatRoomKey } from "@core/stores/chatStore";
 import { type GraphNode } from "@core/models/skill";
@@ -78,29 +79,6 @@ function activeTopicKey(skillId: number, stepNum: number) {
 }
 function topicsKey(skillId: number, stepNum: number) {
   return `explain_topics__${skillId}__step${stepNum}`;
-}
-
-/* ── Cache ── */
-function cacheGet(key: string): string | null {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return null;
-    try {
-      const entry = JSON.parse(raw);
-      if (entry && typeof entry === "object" && "value" in entry) {
-        return entry.value ?? null;
-      }
-    } catch { /* old format */ }
-    return raw;
-  } catch {
-    return null;
-  }
-}
-
-function cacheSet(key: string, value: string) {
-  try {
-    localStorage.setItem(key, JSON.stringify({ value, cached_at: Date.now() }));
-  } catch { /* ignore */ }
 }
 
 /* ─── Easing constants ─── */

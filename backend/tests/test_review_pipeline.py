@@ -14,7 +14,7 @@ from app.services.ai_service import (
     review_pipeline,
     _lecturer,
     _sim_user,
-    generate_learning_guide,
+    generate_skill_questions,
     generate_learning_plan,
 )
 
@@ -182,8 +182,8 @@ async def test_production_generators_enable_feedback_rewrite(monkeypatch):
 
     async def fake_pipeline(gen, build_msg, reviewers, **kw):
         calls.append((gen.name, kw.get("max_rounds")))
-        if gen.name == "学习指引":
-            return json.dumps({"learning_path": [{"step": 1, "title": "入门", "description": "d"}], "interview_questions": []}), []
+        if gen.name == "技能面试题":
+            return json.dumps({"interview_questions": [{"question": "Q", "difficulty": "easy", "answer_hint": "h"}]}), []
         if gen.name == "学习计划":
             return json.dumps({"steps": [{"step": 1, "title": "单元一", "node_ids": ["1"]}]}), []
         return "", []  # 知识点讲解：空内容走早退，避开尾部真实资源搜索
@@ -191,23 +191,43 @@ async def test_production_generators_enable_feedback_rewrite(monkeypatch):
     monkeypatch.setattr(ai_service, "review_pipeline", fake_pipeline)
     monkeypatch.setattr(ai_service, "_get_client", lambda: object())
 
-    await ai_service.generate_learning_guide("React", "前端", "了解")
+    await ai_service.generate_skill_questions("React", "前端", "了解")
     await ai_service.generate_learning_plan(
         "React", "了解", "", graph=[{"id": "1", "title": "Hooks", "children": []}]
     )
     await ai_service.explain_topic("React", step_title="Hooks")
 
-    assert calls == [("学习指引", 1), ("学习计划", 1), ("知识点讲解", 1)]
+    assert calls == [("技能面试题", 1), ("学习计划", 1), ("知识点讲解", 1)]
 
 
 # ─── 改造后的函数：无 API key 走 fallback ───────────────
 @pytest.mark.asyncio
-async def test_generate_learning_guide_no_client_fallback(monkeypatch):
+async def test_generate_skill_questions_no_client_fallback(monkeypatch):
+    """无 key：返回带降级标记的题（前端 hasUnavailableField 认它 → 转「重新生成」）"""
     monkeypatch.setattr(ai_service, "_get_client", lambda: None)
-    result = await generate_learning_guide("React", "前端", "精通")
-    assert result["learning_path"]
-    assert result["resources"] == []
-    assert result["interview_questions"] == []
+    result = await generate_skill_questions("React", "前端", "精通")
+    assert result["questions"]
+    assert "AI 服务未配置" in result["questions"][0]["question"]
+
+
+@pytest.mark.asyncio
+async def test_generate_skill_questions_sorted_and_normalized(monkeypatch):
+    """出题：难度归一到 easy/medium/hard 并按由易到难排序（AI 写中文/乱序都兜住）"""
+    async def fake_pipeline(gen, build_msg, reviewers, **kw):
+        return json.dumps({"interview_questions": [
+            {"question": "难题", "difficulty": "hard", "answer_hint": ""},
+            {"question": "简单题", "difficulty": "简单", "answer_hint": ""},
+            {"question": "中等题", "difficulty": "Medium", "answer_hint": ""},
+            {"question": "没写难度"},   # 缺字段 → medium
+            "不是对象",                  # 脏数据 → 丢掉
+        ]}), []
+
+    monkeypatch.setattr(ai_service, "review_pipeline", fake_pipeline)
+    monkeypatch.setattr(ai_service, "_get_client", lambda: object())
+
+    result = await generate_skill_questions("React", "前端", "熟悉")
+    assert [q["difficulty"] for q in result["questions"]] == ["easy", "medium", "medium", "hard"]
+    assert [q["question"] for q in result["questions"]] == ["简单题", "中等题", "没写难度", "难题"]
 
 
 @pytest.mark.asyncio

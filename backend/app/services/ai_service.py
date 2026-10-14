@@ -319,44 +319,32 @@ def _feedback_block(feedback: str) -> str:
 
 
 def _guide_system_prompt(request: dict) -> str:
-    """学习指引生成器人设：技术学习路径设计师（深度随掌握程度调整）。"""
+    """技能面试题生成器人设：按掌握程度出由易到难的题（只出题，不给学习步骤）。"""
     level = request.get("required_level", "了解")
-    level_configs = {
-        "了解": {"steps": "2-3 步", "hours": "< 15h", "depth": "核心概念快速扫盲，够用就行"},
-        "熟悉": {"steps": "4-5 步", "hours": "15-35h", "depth": "常用操作 + 实用技巧 + 小项目练习"},
-        "精通": {"steps": "6-8 步", "hours": "35-70h", "depth": "原理 + 最佳实践 + 调试排错"},
+    level_plans = {
+        "了解": "6 道：easy 4 道 + medium 2 道，不出 hard",
+        "熟悉": "7 道：easy 2 道 + medium 3 道 + hard 2 道",
+        "精通": "8 道：easy 2 道 + medium 2 道 + hard 4 道（hard 考原理、边界情况与取舍）",
     }
-    lc = level_configs.get(level, level_configs["了解"])
-    return f"""你是一位技术学习路径设计师。根据技能名称和要求掌握程度，生成个性化学习计划。
+    plan = level_plans.get(level, level_plans["了解"])
+    return f"""你是一位技术面试官。根据技能名称和要求掌握程度，出一组面试复习题。
 
 当前要求的掌握程度：{level}
-- 步骤数：{lc['steps']}
-- 预计总时长：{lc['hours']}
-- 学习侧重：{lc['depth']}
+- 题量：{plan}
+- 题目必须**由易到难**排列：先 easy（基础概念），再 medium（常用场景），最后 hard
 
 输出 JSON 格式：
 {{
-  "learning_path": [
-    {{
-      "step": 1,
-      "title": "步骤标题（动词开头 + 具体主题）",
-      "description": "说明：这个步骤学什么？为什么放在这个顺序？做什么练习来巩固？50-100 字。",
-      "estimated_hours": 5,
-      "topics": ["子主题1", "子主题2"]
-    }}
-  ],
   "interview_questions": [
     {{"question": "面试题", "difficulty": "easy/medium/hard", "answer_hint": "答题要点和评分标准"}}
   ]
 }}
 
 技巧：
-- 步骤标题要具体可感知，如"掌握 Figma 界面布局与图层操作"而非"基础概念"
-- topics 是用户点击深挖的入口，列 3-6 个具体子话题
-- description 包含核心知识点 + 练习建议
+- 题目要能落到具体场景，如"React 中 useEffect 依赖数组为空会发生什么"，不要"谈谈你对 React 的理解"这类空泛题
+- difficulty 只能取 easy / medium / hard 三个值
+- answer_hint 是答题要点（3-5 句），不是完整答案
 - 所有内容用中文
-- 不生成 resources 字段
-- interview_questions 的问题和 answer_hint 都用中文
 - **直接输出 JSON，不要任何开场白。**"""
 
 
@@ -410,7 +398,7 @@ def _plan_system_prompt(request: dict) -> str:
 所有内容用**中文**输出，不要生成 resources 字段。"""
 
 
-_guide_gen = Agent("学习指引", _guide_system_prompt)
+_guide_gen = Agent("技能面试题", _guide_system_prompt)
 _plan_gen = Agent("学习计划", _plan_system_prompt)
 
 
@@ -527,18 +515,19 @@ async def analyze_jd(jd_text: str) -> dict:
         return _default_jd_analysis(jd_text)
 
 
-async def generate_learning_guide(tech_name: str, category: str, required_level: str = "了解") -> dict:
-    """AI 生成技术学习指引（专注学习路径和面试题），走资深讲师 + 模拟用户双评审"""
+# 难度排序键：AI 偶尔写中文，归一到 canonical 三档（前端 getDifficultyLabel 认这三档）
+_DIFFICULTY_ALIASES = {"easy": "easy", "简单": "easy", "medium": "medium", "中等": "medium", "hard": "hard", "困难": "hard"}
+_DIFFICULTY_ORDER = {"easy": 0, "medium": 1, "hard": 2}
+
+
+async def generate_skill_questions(tech_name: str, category: str, required_level: str = "了解") -> dict:
+    """AI 生成该技能的面试复习题（由易到难，只出题不给学习步骤），走资深讲师 + 模拟用户双评审"""
     client = _get_client()
     if not client:
-        return {
-            "learning_path": [{"step": 1, "title": f"{tech_name} 入门", "description": f"学习 {tech_name} 的基础知识", "estimated_hours": 5}],
-            "resources": [],
-            "interview_questions": [],
-        }
+        return _default_skill_questions(tech_name)
 
     request = {"tech_name": tech_name, "category": category, "required_level": required_level}
-    review_ctx = f"要求掌握程度：{required_level}；学习目标：掌握 {tech_name}（{category}）相关技能"
+    review_ctx = f"要求掌握程度：{required_level}；用途：{tech_name}（{category}）面试复习题"
 
     def build_msg(feedback: str) -> str:
         return f"技术名称：{tech_name}\n分类：{category}\n要求掌握程度：{required_level}" + _feedback_block(feedback)
@@ -554,17 +543,12 @@ async def generate_learning_guide(tech_name: str, category: str, required_level:
     )
     result = _parse_json_defensive(content) if content else {}
 
-    learning_path = result.get("learning_path", [])
-    interview_qs = result.get("interview_questions", [])
-
-    if not learning_path:
-        learning_path = [{"step": 1, "title": f"{tech_name} 入门", "description": f"学习 {tech_name} 的基础知识", "estimated_hours": 5}]
-
-    return {
-        "learning_path": learning_path,
-        "resources": [],
-        "interview_questions": interview_qs,
-    }
+    questions = [q for q in result.get("interview_questions") or [] if isinstance(q, dict) and q.get("question")]
+    for q in questions:
+        q["difficulty"] = _DIFFICULTY_ALIASES.get(str(q.get("difficulty", "")).strip().lower(), "medium")
+    # 排序在服务端做一次（提示词已经要求由易到难，这里是不信 AI 的兜底）—— 前端不再各排一遍
+    questions.sort(key=lambda q: _DIFFICULTY_ORDER[q["difficulty"]])
+    return {"questions": questions}
 
 
 async def generate_cornell_prompts(
@@ -1710,6 +1694,19 @@ def _default_quiz_questions(mode: str, counts: dict | None = None) -> list[dict]
             "correct_answer": "A",
         },
     ]
+
+
+def _default_skill_questions(tech_name: str) -> dict:
+    """AI 不可用时的降级题目：文案带降级标记，前端识别后转「重新生成」而不是当题渲染"""
+    return {
+        "questions": [
+            {
+                "question": f"AI 服务未配置，请设置 DEEPSEEK_API_KEY 后重新生成（{tech_name} 面试题）",
+                "difficulty": "easy",
+                "answer_hint": "",
+            }
+        ]
+    }
 
 
 def _default_learning_plan(skill_name: str) -> dict:
