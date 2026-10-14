@@ -50,10 +50,14 @@ tests/
 - TC-RESUME-004: PUT /api/resumes/:id 更新简历
 - TC-RESUME-005: DELETE /api/resumes/:id 删除简历
 - TC-RESUME-006: POST /api/resumes/:id/export 导出 PDF
+- TC-RESUME-007: `_normalize_date` 日期归一 —— `2020年6月15日 / 2020年6月 / 2020.6 / 2020/6 / 2020-6 / 2020` 等写法都变 `YYYY-MM-DD`（缺项补 01）；`2019-2020` 这种年份区间原样保留不编造
+- TC-RESUME-008: 归一作用到 experience / education / certifications 的日期字段；「至今」→ end_date 清空 + `current: true`
 
 ### TC-TEMPLATE 系列
 - TC-TEMPLATE-001: GET /api/templates 列出模板
 - TC-TEMPLATE-002: GET /api/templates/:id 获取模板详情
+- TC-TEMPLATE-003: 种子模板的 section key 必须是前端的 canonical key 集合（回归：seed 曾用 `certificates`/`portfolio`，前端只认 `certifications`/`projects` → 切模板后区块有标题无字段）
+- TC-TEMPLATE-004: `migrate_template_section_keys` 把老库的旧 key 改写成 canonical，且幂等（跑第二遍不动）
 
 ### TC-JD 系列
 - TC-JD-001: POST /api/jd/analyze 分析 JD
@@ -72,6 +76,8 @@ tests/
 - TC-SKILL-002: GET /api/skills 列出技能
 - TC-SKILL-003: PUT /api/skills/:id 更新技能
 - TC-SKILL-004: DELETE /api/skills/:id 删除技能
+- TC-SKILL-005: 同名技能不允许重复 —— 归一化（去空白 + 忽略大小写）后命中返回 409，列表不新增
+- TC-SKILL-006: `POST /api/skills/bulk` 批量导入 —— 已有的跳过不报错（返回 `{created, skipped}`），批内同名只建一条
 
 ### TC-NOTE 系列（笔记搬服务端，test_skills.py）
 - TC-NOTE-001: 存了能原样读回来（中文不坏）；没存过是空列表
@@ -180,20 +186,6 @@ tests/
 - TC-STORE-FEYN-006: FeynmanStore addProblem 手动添加问题
 - TC-STORE-FEYN-007: FeynmanStore setProblemStatus 标记解决 / 重开
 
-### TC-SET 系列（应用设置：AI 地址/key/模型，test_settings.py）
-> 红线：任何响应体（含错误信息）都不许出现 key 明文 —— GET 只回掩码尾巴 + 来源。测试机 .env 可能有真 key，用例全部把 `_ENV` 与 `settings.deepseek_*` 打桩成已知值。
-- TC-SET-001: GET /api/settings 未配置 → `ai_configured=false`、`key_source=null`；地址/模型回 .env 生效值 + 来源标 env
-- TC-SET-002: .env 里配了 key → 只回掩码尾巴（`key[-4:]`），明文不进响应体
-- TC-SET-003: PUT key → 落库 + `settings.deepseek_api_key` 立即生效 + 清 `ai_service._client` 缓存（下一条 AI 调用换新 key，不用重启）
-- TC-SET-004: PUT base_url / model 同理，来源变 db
-- TC-SET-005: 三态语义 —— 省略字段不动（只改模型不误清 key）；空串 = 清除该覆盖、回落 .env
-- TC-SET-006: 重复 PUT 是覆盖同一行（upsert 不是追加）
-- TC-SET-007: 启动装载 `load_ai_overrides` —— DB 覆盖生效、没覆盖的回落 .env；覆盖删掉后再装载回落
-- TC-SET-008: 没 key 时测试连接 → `ok=false`「尚未配置 API key」，不发请求
-- TC-SET-009: 测试连接 = GET `{base}/models`（列模型，不烧 token）；200 → 回模型 id 列表（非字符串项丢弃）；错误信息也不带明文 key
-- TC-SET-010~012: 401 → 「无效」；连不上 → ok=false；其他状态码（429）→ 报状态码
-- TC-SET-013: 非法输入 400（key 含换行 / key >200 字符 / model >100 字符 / base_url 缺 http(s):// 协议头）
-
 ## 前端测试用例
 
 ### TC-MODEL 系列
@@ -205,7 +197,8 @@ tests/
 - TC-MODEL-006: `unitKeyOf` 笔记归属键 —— 有节点 id 用 `"4,5"` / `"2"`，老计划退回 `"step7"`（前后端同一个约定）
 
 ### TC-REV 系列（多 Agent 评审管线，test_review_pipeline.py）
-- TC-REV-001: 三个生产生成入口（学习指引 / 学习计划 / 知识点讲解）都必须传 `max_rounds=1` —— 回归：曾全部没传，`review_pipeline` 默认 0 = 评审不过也不重试，「反馈注入重写 + 棘轮回滚」在生产从未跑过
+- TC-REV-001: 三个生产生成入口（技能面试题 / 学习计划 / 知识点讲解）都必须传 `max_rounds=1` —— 回归：曾全部没传，`review_pipeline` 默认 0 = 评审不过也不重试，「反馈注入重写 + 棘轮回滚」在生产从未跑过
+- TC-REV-002: `generate_skill_questions`（JD 技能点击出题）—— 无 key 兜底带「AI 服务未配置」标记（前端 `hasUnavailableField` 认它）；难度别名归一（简单/中等/困难 → easy/medium/hard）、按 easy→medium→hard 排序、脏难度值落 medium
 
 ### TC-CHAT 系列（问一问 · 每单元会话，test_skill_chat.py —— 由 TC-REVIEW 改写，2026-10-10）
 > 复盘并入开场（结论 5）：打开 = `messages: []` 的特殊请求，AI 先读笔记做轻点评 + 指不足，不判分、不落库（结论 27 不变）。
@@ -258,7 +251,7 @@ tests/
 > docx 走动态 import 独立 chunk（391KB），只点「导出 Word」时才拉取。
 
 ### TC-TOUR 系列（首访导览，onboarding.test.ts）
-- TC-TOUR-001: `buildTourSteps` —— 未配 key 时多一步「先配置 AI 服务」（锚点 `nav-settings`）；首步无锚点（居中欢迎弹）；末步锚在「新建简历」；每步锚点互不重复、都有标题和正文
+- TC-TOUR-001: `buildTourSteps` —— 首步无锚点（居中欢迎弹）；末步锚在「新建简历」；每步锚点互不重复、都有标题和正文
 - TC-TOUR-002: 「看过」标记 —— 默认 false；`markTourSeen()` 后 `tourSeen()` 为 true 且 `localStorage` 里是 `"1"`
 
 > 锚点走 `data-tour` 属性，不绑文案（改界面文字不会让导览指错）；`Layout.tsx` 的导航项和 `ResumeList.tsx` 的「新建简历」按钮挂着锚点，改锚点名要同步 `onboarding.ts`。
@@ -288,15 +281,17 @@ tests/
 - TC-STORE-CHAT-004: 开场失败 → error 置位、无残留半截；retry 重发开场成功（结论 18）
 - TC-STORE-CHAT-005: 回复中途断 → 保留半截 AI 文字 + error；retry 重发该轮、半截被替换不重复追加（结论 19）
 - TC-STORE-CHAT-006: ask 追加 user 消息，请求体带对话历史（截断后）
-- TC-STORE-SET-001: SettingsStore fetchSettings 从 GET /api/settings 装载（settings_store.test.ts）；失败保持 state 不抛（老后端/网络抖动不弹错）
-- TC-STORE-SET-002: saveConfig 只改地址/模型时请求体**不含 api_key 字段**（留空=不改，避免误清 key）；clearKey 发空串
-- TC-STORE-SET-003: testKey 透传 `{ok, detail, models}`
 
 ### TC-HL 系列（划词高亮）
 - TC-HL-001: applyHighlights 基础匹配/多处高亮
 - TC-HL-002: 最长优先匹配 + 重叠区间处理
 - TC-HL-003: 边界（空文本/未命中/空白过滤/开头结尾）
 - TC-HL-004: contentHighlightKey 缓存 key
+
+### TC-CACHE 系列（localStorage 缓存信封，local_cache.test.ts）
+- TC-CACHE-001: 存读往返；JD 技能题缓存键固定 `jd_questions__{tech}__{level}`（LearningPanel 与 JD 两页共用这一份，改名会丢老缓存）
+- TC-CACHE-002: 结构化值 JSON 来回仍是原对象；读不到返回 null
+- TC-CACHE-003: 旧格式（直接存原文）/ 非 JSON 内容 —— `cacheGet` 原样返回、`cacheGetJSON` 当没缓存
 
 ### TC-API 系列
 - TC-API-001: GET 请求处理
