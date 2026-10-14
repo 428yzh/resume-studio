@@ -96,10 +96,12 @@ export default function SkillWorkbench() {
     <div className="animate-fade-in">
       <div className="flex flex-wrap items-start justify-between gap-3 mb-6">
         <div>
-          <div className="text-xs">
-            <Link to="/skills" className="text-blue hover:underline">技能库</Link>
-            <span className="text-muted"> / {skill.name}</span>
-          </div>
+          <button
+            onClick={() => navigate("/skills")}
+            className="text-sm text-slate hover:text-ink transition-all inline-flex items-center gap-1 hover:gap-1.5 active:scale-95"
+          >
+            ← 返回技能库
+          </button>
           <h2 className="mt-1.5 flex items-center gap-2 text-2xl font-bold text-ink">
             {skill.name}
             <SkillStatusChip summary={summary} />
