@@ -1,6 +1,6 @@
 /**
- * 首访引导（一次性聚光灯导览）的纯逻辑 —— 步骤定义 + 「看过」标记。
- * 锚点走 data-tour 属性（见 Layout / ResumeList），不绑文案、不绑 DOM 结构：改界面文字不会让导览指错。
+ * 首访引导（一次性聚光灯导览）的纯逻辑 —— 每个导览的步骤定义 + 「看过」标记（按导览 id 隔离）。
+ * 锚点走 data-tour 属性（见 Layout / ResumeList / JDAnalysis），不绑文案、不绑 DOM 结构：改界面文字不会让导览指错。
  * 展示与 driver.js 装配在 web/components/AppTour.tsx，这里不碰 DOM。
  */
 export interface TourStepDef {
@@ -11,27 +11,10 @@ export interface TourStepDef {
   align: "start" | "center" | "end";
 }
 
-export const TOUR_SEEN_KEY = "onboarding__tour_seen";
-
-export function tourSeen(): boolean {
-  try {
-    return localStorage.getItem(TOUR_SEEN_KEY) === "1";
-  } catch {
-    return true; // 存不了的浏览器（禁 localStorage）就当看过，别每次刷新都弹
-  }
-}
-
-export function markTourSeen(): void {
-  try {
-    localStorage.setItem(TOUR_SEEN_KEY, "1");
-  } catch {
-    // 存不了就算了：最多下次再弹一遍，无伤大雅
-  }
-}
-
-/** 认路（三个板块）在前，最后一步落在「真正要点的那个按钮」上收尾；每步只说一件事。 */
-export function buildTourSteps(): TourStepDef[] {
-  const steps: TourStepDef[] = [
+/** 导览清单：加一份导览 = 加一个条目，页面挂 <AppTour tourId="新id" /> 即可 */
+export const TOURS = {
+  /** 认路（三个板块）在前，最后一步落在「真正要点的那个按钮」上收尾；每步只说一件事。 */
+  welcome: [
     {
       anchor: null,
       title: "欢迎使用 Resume Pro",
@@ -39,8 +22,6 @@ export function buildTourSteps(): TourStepDef[] {
       side: "bottom",
       align: "center",
     },
-  ];
-  steps.push(
     {
       anchor: "nav-jd",
       title: "JD 分析",
@@ -69,6 +50,31 @@ export function buildTourSteps(): TourStepDef[] {
       side: "bottom",
       align: "end",
     },
-  );
-  return steps;
+  ],
+} satisfies Record<string, TourStepDef[]>;
+
+export type TourId = keyof typeof TOURS;
+
+/** 「看过」标记按导览 id 隔离：看过 welcome 不该挡掉别的导览（单键时代的老毛病） */
+export const tourSeenKey = (id: TourId) => `onboarding__tour__${id}`;
+
+/** 单导览时代（只有 welcome）的旧标记键：只读不写，老用户不重弹落地页导览 */
+export const LEGACY_TOUR_SEEN_KEY = "onboarding__tour_seen";
+
+export function tourSeen(id: TourId): boolean {
+  try {
+    if (localStorage.getItem(tourSeenKey(id)) === "1") return true;
+    // 旧键只对 welcome 生效：它是旧时代存在过的唯一一份导览
+    return id === "welcome" && localStorage.getItem(LEGACY_TOUR_SEEN_KEY) === "1";
+  } catch {
+    return true; // 存不了的浏览器（禁 localStorage）就当看过，别每次刷新都弹
+  }
+}
+
+export function markTourSeen(id: TourId): void {
+  try {
+    localStorage.setItem(tourSeenKey(id), "1");
+  } catch {
+    // 存不了就算了：最多下次再弹一遍，无伤大雅
+  }
 }

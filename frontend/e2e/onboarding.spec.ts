@@ -9,7 +9,7 @@ test.describe("First-visit onboarding tour", () => {
 
     // 跳过 = 也算看过（driver.js 的 onDestroyed 只在关闭时触发一次）
     await page.locator(".driver-popover-close-btn").click();
-    expect(await page.evaluate(() => localStorage.getItem("onboarding__tour_seen"))).toBe("1");
+    expect(await page.evaluate(() => localStorage.getItem("onboarding__tour__welcome"))).toBe("1");
 
     // 刷新后不再弹。AppTour 有 400ms 延迟，等够时间再断言为 0 ——
     // 否则「还没弹」会被误当成「不弹了」

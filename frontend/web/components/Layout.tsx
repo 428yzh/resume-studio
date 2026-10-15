@@ -14,7 +14,8 @@ const navItems = [
 export default function Layout({ children }: { children: ReactNode }) {
   // 「费曼复习」入口已挪进技能库页面。它仍是技能库下的功能，
   // 所以停在 /feynman 时让「技能库」保持高亮，否则整个导航会没有任何一项点亮。
-  const feynmanOpen = useLocation().pathname.startsWith("/feynman");
+  const { pathname } = useLocation();
+  const feynmanOpen = pathname.startsWith("/feynman");
 
   return (
     <div className="min-h-screen bg-surface">
@@ -50,7 +51,7 @@ export default function Layout({ children }: { children: ReactNode }) {
         {children}
       </main>
 
-      <AppTour />
+      <AppTour tourId="welcome" when={pathname === "/resumes"} />
     </div>
   );
 }
