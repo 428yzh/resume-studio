@@ -123,8 +123,13 @@ async def _audited_stream(stream, feature: str, injected: bool, start: float, pr
 # 反馈作为增量注入(原始上下文不丢)。依据"评审者独立于生成者"原则
 # (Anthropic 三角色 / Cold Validation):模型自评有系统性宽容偏差,评审必须独立身份。
 
+# 尾随逗号：`,` 后直接跟 `}` 或 `]` 在合法 JSON 里不出现 —— LLM 偶发（json_mode 也不保证），
+# 实测出题正文 8 处 `,"}` 让整份 JSON 解析失败，静默变成空题列表
+_TRAILING_COMMA = re.compile(r",(\s*[}\]])")
+
+
 def _parse_json_defensive(text: str) -> dict:
-    """剥代码围栏 + 截取首尾花括号对，兜底解析 LLM 的 JSON 输出。"""
+    """剥代码围栏 + 截取首尾花括号对 + 去尾随逗号，兜底解析 LLM 的 JSON 输出。"""
     if not text:
         return {}
     s = text.strip()
@@ -136,10 +141,15 @@ def _parse_json_defensive(text: str) -> dict:
     except json.JSONDecodeError:
         a, b = s.find("{"), s.rfind("}")
         if a >= 0 and b > a:
+            inner = s[a : b + 1]
             try:
-                return json.loads(s[a : b + 1])
+                return json.loads(inner)
             except json.JSONDecodeError:
-                return {}
+                # 只在严格解析已失败后去逗号：字符串值里合法的 `,}` 不受影响
+                try:
+                    return json.loads(_TRAILING_COMMA.sub(r"\1", inner))
+                except json.JSONDecodeError:
+                    return {}
         return {}
 
 

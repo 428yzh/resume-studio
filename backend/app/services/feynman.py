@@ -22,7 +22,7 @@ import logging
 from typing import AsyncGenerator
 
 from app.config import settings
-from app.services.ai_service import _get_client
+from app.services.ai_service import _get_client, _parse_json_defensive
 
 logger = logging.getLogger(__name__)
 
@@ -140,24 +140,7 @@ L5 辩证：你主动寻找矛盾或边界情况。→ 你提出一个边界场�
 """
 
 
-def _parse_json_defensive(text: str) -> dict:
-    """剥代码围栏 + 截取首尾花括号对，兜底解析 LLM 的 JSON 输出。"""
-    if not text:
-        return {}
-    s = text.strip()
-    if s.startswith("```"):
-        s = s.split("```", 2)[1] if "```" in s[3:] else s
-        s = s.replace("json", "", 1).strip().strip("`").strip()
-    try:
-        return json.loads(s)
-    except json.JSONDecodeError:
-        a, b = s.find("{"), s.rfind("}")
-        if a >= 0 and b > a:
-            try:
-                return json.loads(s[a : b + 1])
-            except json.JSONDecodeError:
-                return {}
-        return {}
+# _parse_json_defensive 与 ai_service 共用同一份实现（曾在此复制一份，改一边漏一边）
 
 
 # ─── 阶段 A：定级（非流式，小调用）─────────────────────────────

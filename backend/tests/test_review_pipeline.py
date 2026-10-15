@@ -34,6 +34,15 @@ def test_parse_json_defensive_empty_and_garbage():
     assert _parse_json_defensive("完全不是 json") == {}
 
 
+def test_parse_json_defensive_tolerates_trailing_commas():
+    """LLM 偶尔吐尾随逗号（json_mode 也不保证）：实测出题正文 8 处 `,"}` 导致整体解析失败。
+    严格解析先试 —— 字符串值里合法的 `,}` 不受影响。"""
+    text = '{"interview_questions": [{"question": "Q1", "difficulty": "easy", "answer_hint": "h",},],}'
+    assert _parse_json_defensive(text)["interview_questions"][0]["question"] == "Q1"
+    # 合法 JSON 里字符串值可以含 ,} —— 严格解析就能过，不该被动
+    assert _parse_json_defensive('{"a": "x,} y"}') == {"a": "x,} y"}
+
+
 # ─── Agent 基类 ────────────────────────────────────────
 def test_agent_system_dynamic_and_static():
     dyn = Agent("动态", lambda r: f"level={r.get('required_level')}")
@@ -228,6 +237,21 @@ async def test_generate_skill_questions_sorted_and_normalized(monkeypatch):
     result = await generate_skill_questions("React", "前端", "熟悉")
     assert [q["difficulty"] for q in result["questions"]] == ["easy", "medium", "medium", "hard"]
     assert [q["question"] for q in result["questions"]] == ["简单题", "中等题", "没写难度", "难题"]
+
+
+@pytest.mark.asyncio
+async def test_generate_skill_questions_tolerates_trailing_commas(monkeypatch):
+    """生成器输出尾随逗号：绝不允许静默变成空题列表（2026-10-15 实测 → 前端「没生成出题目」）"""
+    async def fake_pipeline(gen, build_msg, reviewers, **kw):
+        return ('{"interview_questions": [{"question": "Q", "difficulty": "easy", '
+                '"answer_hint": "h",},]}'), []
+
+    monkeypatch.setattr(ai_service, "review_pipeline", fake_pipeline)
+    monkeypatch.setattr(ai_service, "_get_client", lambda: object())
+
+    result = await generate_skill_questions("Prompt Engineering", "软技能", "精通")
+    assert len(result["questions"]) == 1
+    assert result["questions"][0]["question"] == "Q"
 
 
 @pytest.mark.asyncio
