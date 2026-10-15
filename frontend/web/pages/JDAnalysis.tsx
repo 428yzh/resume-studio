@@ -310,12 +310,6 @@ export default function JDAnalysis() {
           <h2 className="text-2xl font-bold text-ink">JD 分析</h2>
           <p className="text-sm text-slate mt-1">粘贴职位描述，AI 自动分析技术栈并生成面试题</p>
         </div>
-        <button
-          onClick={() => setShowInput(!showInput)}
-          className="bg-blue text-white rounded-full px-5 py-2 font-semibold text-sm hover:bg-blue/90 transition-all active:scale-95"
-        >
-          {showInput ? "收起输入" : "+ 新建分析"}
-        </button>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
@@ -323,7 +317,15 @@ export default function JDAnalysis() {
         <div className="lg:col-span-2 space-y-4">
           {/* History list — always visible */}
           <div className="bg-canvas rounded-xl border border-hairline p-5 transition-all duration-200 hover:border-blue/20" style={entrance(mounted, 0.05)}>
-            <h3 className="font-semibold text-sm text-ink mb-3">分析历史</h3>
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="font-semibold text-sm text-ink">分析历史</h3>
+              <button
+                onClick={() => setShowInput(!showInput)}
+                className="bg-blue text-white rounded-full px-3 py-1.5 text-xs font-semibold hover:bg-blue/90 active:scale-95 transition-all"
+              >
+                {showInput ? "收起输入" : "+ 新建分析"}
+              </button>
+            </div>
             {analyses.length === 0 ? (
               <p className="text-sm text-muted text-center py-6">暂无分析记录</p>
             ) : (
