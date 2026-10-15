@@ -208,6 +208,7 @@ tests/
 ### TC-REV 系列（多 Agent 评审管线，test_review_pipeline.py）
 - TC-REV-001: 三个生产生成入口（技能面试题 / 学习计划 / 知识点讲解）都必须传 `max_rounds=1` —— 回归：曾全部没传，`review_pipeline` 默认 0 = 评审不过也不重试，「反馈注入重写 + 棘轮回滚」在生产从未跑过
 - TC-REV-002: `generate_skill_questions`（JD 技能点击出题）—— 无 key 兜底带「AI 服务未配置」标记（前端 `hasUnavailableField` 认它）；难度别名归一（简单/中等/困难 → easy/medium/hard）、按 easy→medium→hard 排序、脏难度值落 medium
+- TC-REV-003: 兜底 JSON 解析容忍尾随逗号 —— 严格解析失败后才去 `,"}` / `,"]`（字符串值里合法的 `,}` 不受影响）；`generate_skill_questions` 拿到带尾随逗号的生成结果不得静默变空题列表（2026-10-15 实测：8 处 `,"}` → `questions=[]` → 前端「没生成出题目」）
 
 ### TC-CHAT 系列（问一问 · 每单元会话，test_skill_chat.py —— 由 TC-REVIEW 改写，2026-10-10）
 > 复盘并入开场（结论 5）：打开 = `messages: []` 的特殊请求，AI 先读笔记做轻点评 + 指不足，不判分、不落库（结论 27 不变）。
@@ -305,6 +306,7 @@ tests/
 - TC-CACHE-001: 存读往返；JD 技能题缓存键固定 `jd_questions__{tech}__{level}`（LearningPanel 与 JD 两页共用这一份，改名会丢老缓存）
 - TC-CACHE-002: 结构化值 JSON 来回仍是原对象；读不到返回 null
 - TC-CACHE-003: 旧格式（直接存原文）/ 非 JSON 内容 —— `cacheGet` 原样返回、`cacheGetJSON` 当没缓存
+- TC-CACHE-004: `hasQuestions` —— 空题列表 / 缺字段 / null / undefined 都算「没拿到题」（`{questions: []}` 是 200 空结果；当已加载会让缓存分支永久命中，再点也不调 AI）
 
 ### TC-API 系列
 - TC-API-001: GET 请求处理

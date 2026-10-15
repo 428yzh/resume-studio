@@ -44,7 +44,7 @@
 | Word | docx v9 | 简历导出 `.docx`（`core/services/docxService.ts`）。**动态 import，独立 chunk（391KB），只点导出时才拉**，不进主 bundle |
 | 状态管理 | Zustand v5 | 零 DOM 依赖 |
 | 数据库 | SQLite + aiosqlite | 异步，无需额外部署 |
-| 测试 | pytest + httpx + vitest + Playwright | 后端 176 / 前端 101 / E2E 12 |
+| 测试 | pytest + httpx + vitest + Playwright | 后端 178 / 前端 102 / E2E 12 |
 
 ## 架构
 
@@ -542,7 +542,7 @@ require("fontkit").openSync("frontend/public/fonts/NotoSansSC-Regular.woff").has
 
 ## 测试体系
 
-详见 `tests/TEST_PLAN.md`。当前 **289 tests**（后端 176 + 前端 101 + E2E 12 ✅）。
+详见 `tests/TEST_PLAN.md`。当前 **292 tests**（后端 178 + 前端 102 + E2E 12 ✅）。
 
 **覆盖盲区**：见 `问题单.xlsx` 的 COV-x 行（原列在这里的 6 条已迁走，补上后记得改状态）。
 
@@ -607,8 +607,8 @@ curl -s http://localhost:8001/api/resumes | python -c "import json,sys; [print(r
 
 | 模块 | 进度 | 测试 |
 |------|------|------|
-| **后端 API** | 100% | 176/176 ✅ |
-| **前端 core 层** | 100% | 101/101 ✅ |
+| **后端 API** | 100% | 178/178 ✅ |
+| **前端 core 层** | 100% | 102/102 ✅ |
 | **前端 UI 层** | 100% | — |
 | **E2E 测试** | 部分 | 12/12 ✅（仅覆盖 3/6 导航） |
 | **部署 (Docker)** | 100% | — |
