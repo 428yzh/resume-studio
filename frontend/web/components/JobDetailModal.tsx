@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useResumeStore } from "@core/stores/resumeStore";
 import { useSkillStore } from "@core/stores/skillStore";
 import { computeGaps, calculateResumeProgress, ensureSections } from "@core/services/resumeService";
+import { hasUnavailableField } from "@core/services/aiDegrade";
 import type { Job } from "@core/models/job";
 import type { GapAnalysis } from "@core/models/jd";
 
@@ -45,6 +46,11 @@ export default function JobDetailModal({ job, onClose }: Props) {
     setMatchError("");
     try {
       const analysis = await useSkillStore.getState().analyzeJD(job.jd, job.company, job.title, best.id);
+      // AI 降级时后端返回 200 + 文案，直接渲染会变成「0% 匹配」这种假结论
+      if (hasUnavailableField(analysis)) {
+        setMatchError("AI 服务暂不可用，请稍后重试");
+        return;
+      }
       setMatch(computeGaps(ensureSections(best).sections, analysis));
       setAnalysisId(analysis.id);
     } catch {
@@ -58,6 +64,7 @@ export default function JobDetailModal({ job, onClose }: Props) {
     { label: "城市", value: job.city },
     { label: "经验", value: job.experience },
     { label: "学历", value: job.education },
+    { label: "发布", value: job.posted_at || "" },
   ].filter((m) => m.value);
 
   const matchColor = (p: number) => (p >= 80 ? "bg-green" : p >= 50 ? "bg-amber" : "bg-red");

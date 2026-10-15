@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useJobStore, isJobsStale } from "@core/stores/jobStore";
 import type { Job } from "@core/models/job";
 import JobDetailModal from "@web/components/JobDetailModal";
+import AIErrorBox from "@web/components/AIErrorBox";
 import AnimatedNumber from "@web/components/AnimatedNumber";
 
 const VISIBLE_COUNT = 6;
@@ -25,6 +26,9 @@ function JobCard({ job, onClick, delay }: { job: Job; onClick: () => void; delay
       </p>
       {job.salary && <p className="text-sm font-semibold text-blue mb-2">{job.salary}</p>}
       <div className="flex items-center gap-1.5 flex-wrap">
+        {job.posted_at && (
+          <span className="text-xs text-blue bg-blue-light rounded-full px-2 py-0.5">{job.posted_at}</span>
+        )}
         {job.experience && (
           <span className="text-xs text-muted bg-surface rounded-full px-2 py-0.5">{job.experience}</span>
         )}
@@ -37,20 +41,19 @@ function JobCard({ job, onClick, delay }: { job: Job; onClick: () => void; delay
 }
 
 export default function JobRecommend() {
-  const { jobs, loading, refreshing, error, fetchJobs, refreshJobs } = useJobStore();
+  const { jobs, loading, refreshing, error, notice, fetchJobs, refreshJobs } = useJobStore();
   const [selectedJob, setSelectedJob] = useState<Job | null>(null);
   const [expanded, setExpanded] = useState(false);
 
-  // 首屏：读缓存；为空或超 24h 时自动联网刷新
+  // 首屏：读缓存；为空或超 24h 时自动联网刷新。
+  // notice/error 有值 = 本次会话已刷新过（含「没搜到」），不再自动重搜 ——
+  // 否则 empty 清空缓存后每次回首页都会重新联网（贵且无意义）。
   useEffect(() => {
     (async () => {
       await fetchJobs();
-      if (isJobsStale(useJobStore.getState().jobs)) {
-        try {
-          await refreshJobs();
-        } catch {
-          /* 刷新失败保留缓存或空态 */
-        }
+      const s = useJobStore.getState();
+      if (isJobsStale(s.jobs) && !s.notice && !s.error) {
+        await refreshJobs();
       }
     })();
   }, []);
@@ -71,7 +74,7 @@ export default function JobRecommend() {
           </div>
         </div>
         <button
-          onClick={() => refreshJobs()}
+          onClick={() => void refreshJobs()}
           disabled={refreshing}
           className="bg-transparent text-ink border border-hairline rounded-full px-4 py-1.5 text-sm font-medium hover:bg-surface transition-all active:scale-95 disabled:opacity-50 flex items-center gap-1.5"
         >
@@ -82,13 +85,21 @@ export default function JobRecommend() {
         </button>
       </div>
 
+      {/* 刷新失败但缓存还在：不再被空列表判断挡住（旧行为：零感知） */}
+      {error && jobs.length > 0 && (
+        <div className="mb-4">
+          <AIErrorBox message={error} onRetry={() => void refreshJobs()} retryLabel="重新搜索" />
+        </div>
+      )}
+      {notice && !error && <p className="text-xs text-muted mb-4">{notice}</p>}
+
       {loading ? (
         <div className="bg-canvas rounded-xl border border-hairline p-10 text-center text-sm text-muted">加载岗位推荐…</div>
       ) : error && jobs.length === 0 ? (
         <div className="bg-canvas rounded-xl border border-hairline p-10 text-center text-sm text-slate">
           <p className="mb-3">岗位推荐加载失败：{error}</p>
           <button
-            onClick={() => refreshJobs()}
+            onClick={() => void refreshJobs()}
             className="bg-blue text-white rounded-full px-5 py-2 font-semibold text-sm hover:bg-blue/90 transition-all"
           >
             重新搜索
@@ -98,7 +109,7 @@ export default function JobRecommend() {
         <div className="bg-canvas rounded-xl border border-hairline p-10 text-center text-sm text-slate">
           <p className="mb-3">暂无岗位推荐，点击搜索为你抓取最新真实岗位</p>
           <button
-            onClick={() => refreshJobs()}
+            onClick={() => void refreshJobs()}
             className="bg-blue text-white rounded-full px-5 py-2 font-semibold text-sm hover:bg-blue/90 transition-all"
           >
             搜索岗位
