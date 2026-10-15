@@ -19,6 +19,10 @@ describe("TC-TOUR-001: 导览注册表", () => {
     expect(steps[0].anchor).toBeNull();
     expect(steps[steps.length - 1].anchor).toBe("create-resume");
   });
+
+  it("jd-result：全带锚点（结果页导览没有居中步）", () => {
+    expect(TOURS["jd-result"].every((s) => s.anchor)).toBe(true);
+  });
 });
 
 describe("TC-TOUR-002: 按导览 id 隔离的「看过」标记", () => {
@@ -29,6 +33,14 @@ describe("TC-TOUR-002: 按导览 id 隔离的「看过」标记", () => {
     markTourSeen("welcome");
     expect(tourSeen("welcome")).toBe(true);
     expect(localStorage.getItem(tourSeenKey("welcome"))).toBe("1");
+  });
+
+  it("标记一个导览不影响另一个（看过 welcome 不挡 jd-result，反之亦然）", () => {
+    markTourSeen("welcome");
+    expect(tourSeen("jd-result")).toBe(false);
+    localStorage.clear();
+    markTourSeen("jd-result");
+    expect(tourSeen("welcome")).toBe(false);
   });
 
   it("旧单键迁移：只种旧键时 welcome 当看过（老用户不重弹落地页导览）", () => {

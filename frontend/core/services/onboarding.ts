@@ -51,6 +51,38 @@ export const TOURS = {
       align: "end",
     },
   ],
+
+  /** 用户这次分析出结果后弹一份：教「这份结果能拿它干嘛」（由 JDAnalysis 的 justAnalyzed 开关驱动） */
+  "jd-result": [
+    {
+      anchor: "jd-import",
+      title: "批量导入技能库",
+      body: "勾选这份 JD 要练的技术，点「导入选中」一次全加进技能库 —— 已经在库里的会自动跳过。",
+      side: "bottom",
+      align: "end",
+    },
+    {
+      anchor: "jd-tech-list",
+      title: "点技术名出面试题",
+      body: "点任一技术名，按这个岗位要求的等级生成由易到难的面试题（展开看答案要点）；结果有缓存，再点不重调 AI。",
+      side: "bottom",
+      align: "start",
+    },
+    {
+      anchor: "jd-questions",
+      title: "JD 专属题",
+      body: "「去出题」会让题目带上这份 JD 的岗位和技术栈语境，出好的题落回这里；攒够了可以导出含答案的复习卷。",
+      side: "bottom",
+      align: "start",
+    },
+    {
+      anchor: "jd-history",
+      title: "分析历史",
+      body: "每次分析都留档：点一条就切回它的技术栈和专属题，随时改名、删掉不要的。",
+      side: "bottom",
+      align: "start",
+    },
+  ],
 } satisfies Record<string, TourStepDef[]>;
 
 export type TourId = keyof typeof TOURS;

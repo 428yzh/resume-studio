@@ -8,6 +8,7 @@ import type { Question } from "@core/models/quiz";
 import { api } from "@core/api/client";
 import { exportQuestionsToPDF } from "@core/services/pdfService";
 import AIErrorBox from "@web/components/AIErrorBox";
+import AppTour from "@web/components/AppTour";
 import { isUnavailable, hasUnavailableField } from "@core/services/aiDegrade";
 import { cacheGetJSON, cacheSet, questionsCacheKey, hasQuestions } from "@core/services/localCache";
 import { useEntrance, entrance } from "@web/hooks/useEntrance";
@@ -46,6 +47,8 @@ export default function JDAnalysis() {
   const [questionsErrors, setQuestionsErrors] = useState<Record<string, string>>({});
   const [loadingQuestions, setLoadingQuestions] = useState<string | null>(null);
   const [activeTech, setActiveTech] = useState<string | null>(null);
+  /** 这次真的分析出结果了吗 —— 弹一次 JD 结果页引导的开关（历史切换 / 深链展示不置它） */
+  const [justAnalyzed, setJustAnalyzed] = useState(false);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [renamingId, setRenamingId] = useState<number | null>(null);
@@ -112,7 +115,9 @@ export default function JDAnalysis() {
 
   const handleAnalyze = async () => {
     if (!jdText.trim()) return;
-    await analyzeJD(jdText, company, position);
+    const result = await analyzeJD(jdText, company, position);
+    // 只有「这次真的分析成功」才弹结果页导览：降级壳不算（analyzeJD 失败会 throw，throw 自然不弹）
+    if (result && !hasUnavailableField(result)) setJustAnalyzed(true);
   };
 
   const addImages = (files: FileList | File[]) => {
@@ -157,6 +162,7 @@ export default function JDAnalysis() {
       }
       const result = await resp.json();
       useSkillStore.setState({ currentAnalysis: result });
+      if (!hasUnavailableField(result)) setJustAnalyzed(true);
       await fetchAnalyses();
     } catch (e) {
       alert((e as Error).message);
@@ -319,7 +325,7 @@ export default function JDAnalysis() {
         {/* Input column */}
         <div className="lg:col-span-2 space-y-4">
           {/* History list — always visible */}
-          <div className="bg-canvas rounded-xl border border-hairline p-5 transition-all duration-200 hover:border-blue/20" style={entrance(mounted, 0.05)}>
+          <div data-tour="jd-history" className="bg-canvas rounded-xl border border-hairline p-5 transition-all duration-200 hover:border-blue/20" style={entrance(mounted, 0.05)}>
             <div className="flex items-center justify-between mb-3">
               <h3 className="font-semibold text-sm text-ink">分析历史</h3>
               <button
@@ -657,7 +663,7 @@ export default function JDAnalysis() {
                 <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
                   <h3 className="font-semibold text-sm text-ink">技术栈分析</h3>
                   {currentAnalysis.tech_stack.length > 0 && (
-                    <div className="flex items-center gap-3">
+                    <div data-tour="jd-import" className="flex items-center gap-3">
                       <label className="flex items-center gap-1.5 text-xs text-slate cursor-pointer select-none">
                         <input
                           type="checkbox"
@@ -680,7 +686,7 @@ export default function JDAnalysis() {
                 </div>
                 {importMsg && <p className="text-xs text-slate mb-3">{importMsg}</p>}
                 {currentAnalysis.tech_stack.length > 0 ? (
-                  <div className="space-y-1">
+                  <div data-tour="jd-tech-list" className="space-y-1">
                     {currentAnalysis.tech_stack.map((tech, i) => {
                       const imported = importedNames.has(normSkillName(tech.name));
                       return (
@@ -781,7 +787,7 @@ export default function JDAnalysis() {
               )}
 
               {/* JD 专属题：出题表单里勾了这份 JD 的题落这儿（后端按 jd_analysis_id 筛） */}
-              <div className="bg-canvas rounded-xl border border-hairline p-5 transition-all duration-200 hover:border-blue/20" style={entrance(mounted, 0.22)}>
+              <div data-tour="jd-questions" className="bg-canvas rounded-xl border border-hairline p-5 transition-all duration-200 hover:border-blue/20" style={entrance(mounted, 0.22)}>
                 <div className="flex items-center justify-between gap-2 mb-3">
                   <h3 className="font-semibold text-sm text-ink">
                     JD 专属题{jdQuestions.length > 0 && <span className="text-muted font-normal">（{jdQuestions.length}）</span>}
@@ -846,6 +852,8 @@ export default function JDAnalysis() {
           )}
         </div>
       </div>
+
+      <AppTour tourId="jd-result" when={justAnalyzed} />
     </div>
   );
 }
