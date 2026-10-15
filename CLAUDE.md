@@ -10,7 +10,7 @@
 4. **PDF 简历导入** — 上传 PDF 文件，AI 自动解析为结构化 sections 数据
 5. **JD 匹配度分析** — 简历技能 vs JD 技术栈的差距分析，定位学习方向
 6. **技能库管理** — 技能 CRUD、分类筛选、自评熟练度滑块、学习资源和面试题关联。**不允许重复**：`POST /api/skills` 按归一化名（去空白 + 忽略大小写）查重，命中 409（手建 / JD 导入 / 批量导入都走这一个端点，拦一次全覆盖）；批量走 `POST /api/skills/bulk`（已有跳过不报错）。**`proficiency` 可空，`NULL` = 用户没表态（UI 显示「未验证」）**，绝不用 0 或 50 冒充自评；新建表单不预填、不落库，只有用户拖过滑块才算自评。**备注为新建必填**：出题时它是该技能唯一的语境（见 #9），空的备注会让歧义技能名退化成裸名字。**知识图谱 + 学习计划**：AI 生成一次严格树（≤3 层 / 顶层 4-6 个，服务端发号 `1 / 1.2 / 1.2.3`），学习计划 = 把图谱切成单元（每单元带 `node_ids`）；笔记按图谱节点 id 归属（`skill_notes.unit_key`）。**问一问（2026-10-10 取代复盘⑤）**：`POST /api/skills/:id/notes/chat` —— 每单元一条对话（SSE）：开场（`messages: []`）AI 先读一遍笔记做简短点评 + 指不足，之后就是聊天；不判分、不落库，对话只活在内存里。服务端无状态，每轮现拼语境（技能备注 + 这块图谱 + 最新笔记原文）。**卡片正面（⑧收尾）**：覆盖率条 + 状态胶囊四态（未生成图谱 / 大部分未测 / 有缺口 / 状态可信），数字全部来自列表接口的 `graph_summary`（一份来源，前端不另算），覆盖率只数直接证据。**技能工作台（⑦）**：`/skills/:id` —— 分数地图（分数 / 覆盖率双模式）+ 学习单元列表 + 点节点看「这一分怎么算出来的」，单元学习面板在页内；**没有「重新生成图谱」按钮（A5）**：节点 id 是分数落点和笔记归属的锚，重生成会把它们全冲掉
-7. **岗位推荐** — DeepSeek 联网搜索真实岗位，首页流动卡片，详情弹窗一键匹配分析 + 查看原帖
+7. **岗位推荐** — **代码编排 workflow（不是 agent）**：简历画像结构化 JSON（目标岗位 + 技能三源合并：技能块 / 项目技术栈 / 技能库；**不看城市与过往职位**）→ 单次 DeepSeek 联网搜索工具调用（`job_service.py::search_jobs`）→ 输出解析（`_extract_json_array`，`None`=失败 ≠ 合法 `[]`，这是「失败 vs 真没找到」的钉子）→ **代码闸门**（`classify_posted_at` 30 天窗口 + 日期真实性校验、归一 url + title/company 双键去重）→ **信封报错**（`{status: ok|empty|error, message, jobs}`，HTTP 恒 200；失败 = 无 key / 网络 / 输出无数组，error 只报错不丢缓存且顺手 prune 超窗行）。首页流动卡片 + 详情弹窗一键匹配分析 + 查看原帖；卡片/弹窗显示 `posted_at`（模型看不到日期写 NULL，保留不猜）。**不做匹配打分**：语义匹配难量化、让 AI 打分也不合适，详情弹窗已有 AI 匹配分析兜底
 8. **划词高亮笔记** — 技能库 AI 学习内容划词高亮 + 笔记，localStorage 持久化，复习快速定位要点
 9. **面试题库（刷题 + 考试）** — AI 出题（`mode: "practice"` 按技能范围自定义题量 / `mode: "exam"` 固定 10 单选 + 5 多选 + 3 问答），三种题型（single_choice / multi_choice / essay）；选择题直接比对判分、问答题走 AI 评分 + 评语 + 参考答案。考试模式带 **45 分钟倒计时**（`QuizExam.tsx` 的 `EXAM_DURATION = 45 * 60`）、到时自动交卷；答题记录列表 + 单场次详情回看。技能库详情内可查该技能的关联题目（`GET /api/questions?skill_id=`）。**出题的技能语境只取技能备注**（`quiz.py` 的 `_skill_context`）：出题时把勾选技能的备注拼进 prompt 并在 system 要求先读备注定技术再出题 —— 只传名字时歧义名（如 `harness`）会被 AI 按字面联想成别的技术。**不带 `category`**：它是自由分类、新建表单默认值是「前端」，实测 12 条里 5 条是错误默认值，当判据会把 AI 带偏。**PDF 导出**（`QuizPDF.tsx` + `pdfService.exportQuestionsToPDF`）已覆盖 `REQUIREMENTS_v2.md` §2.7 的全部 5 个场景：刷题页 / 考试页两份考前空白卷、考后含答案卷（结果页 / 答题记录详情，`showAnswers`）、技能复习卷（技能库「AI 生成题目」区）、**JD 复习卷（JD 详情「JD 专属题」区）**。**JD 关联出题**：刷题页「关联 JD（选填）」选中后出题带 `jd_analysis_id`，题目落库后 JD 详情页「JD 专属题」按它筛出来（`/quiz?jd=` 反向入口）。**单元级出题挂节点**（⑥）：请求带 `skill_id + node_ids` → 服务端从图谱取块进 prompt → 每题带 `node_id` 落库（`questions.node_id`，编的 id 清空）= 分数落回图谱的挂点
 10. **模拟面试对话** — 按目标岗位 + JD 上下文开启 AI 面试官，SSE 流式提问与追问，逐题实时评分（X/10）+ 评语，**难度自适应升降级**，结束后生成综合评价；支持语音作答（`VoiceRecorder.tsx`，浏览器 SpeechRecognition）
@@ -18,7 +18,7 @@
 12. **费曼教学 · 数字学生** — 你给 AI 讲课，AI 批判式听讲。五级理解状态机（混沌/字面/关联/重构/辩证），等级有界升降（+1/-1、禁跳级），徽章挂气泡旁；**讲错自动降级 + 温和纠正（correction 动作）**，L3 广度追问 ×2、L5 深度追问 ×2 预算控制；薄弱点累计进 PPT 报告；SSE 流式对话（max_tokens 4096）+ 报告生成（python-pptx 下载）。**聊天状态按房间隔离**（Zustand `rooms: Record<id, RoomState>`），不同房间的流式/消息互不干扰。**问题跟踪**：房间内手动记录教学缺陷/卡点，AI 讲错/讲含糊只在回复里提示、绝不自动建项；某轮 AI 零卡点自动解决未解决项（非破坏式，可重开），列表页「有未解决问题」presence 标记。**等级 = 知识点覆盖度（D12）**：点单 = 技能图谱顶层节点，建房间时冻结（`knowledge_points`），每轮 AI 报累计讲对的点（`covered_points`，编的 id 一律清掉），`level_from_coverage` 分档（0→L1 / <50%→L2 / <80%→L3 / <100%→L4 / 100%→L5，阈值只在 `_COVERAGE_BANDS`）——**覆盖集合没涨的轮次等级原地不动**（根治「每说一句就升一级」），涨了才走禁跳级；没图谱的房间（点单空）走旧的 AI 提级路径，零破坏。前端顶部「知识覆盖 k/n」条（✓ 实线蓝 / ○ 虚线灰）即是正反馈，未覆盖点进 PPT 薄弱点页。SQLite 连接启用 `PRAGMA foreign_keys=ON` 保证级联删除生效
 13. **多 Agent 评审管线** — 3 个教学生成函数（`explain_topic` / `generate_skill_questions`（2026-10-14 前叫 `generate_learning_guide`，产出学习路径那版已瘦身成「由易到难的面试题」）/ `generate_learning_plan`）生成内容先经**资深讲师**（内容质量）+ **模拟用户**（用户适配度）双 agent 评审，不合格则反馈增量注入重新生成（棘轮回滚，上下文不丢）；评审只输出 JSON 反馈、绝不自己生成；无 key / 解析失败一律放行。**复习板块已全量删除**（后端 `/cornell-review`、`/review-questions` 路由 + 前端 AI 批改/复习按钮 + Ebbinghaus 记忆曲线），保留康奈尔记笔记本体
 14. **AI 审计日志 + 防提示词注入** — 单点补丁包装 `client.chat.completions.create`（`_get_client` 内 `_patch_audit`，幂等，覆盖全部调用点含 feynman）：每次 AI 调用一行 JSON 落 `backend/logs/ai_audit.log`（RotatingFileHandler 5MB×3，字段：feature/status/injection/token 用量/耗时/生成内容全文，流式 usage 取最后 chunk、取不到按 4 字符/token 估算）。安全分两层（参考 DeepSeek-Harness 指令/数据分离）：L1 防注入声明 + user 内容 `<user_input>` 定界符包裹；L2 注入模式正则检测（忽略指令/system prompt/角色扮演/DAN mode）命中 → 日志标记 `injection=1`。job_service 的 httpx 直连单独加声明 + 打点。审计失败只吞掉不影响主流程。**feature 标签取调用方函数名，要跳过 `Agent.call` 这层共同帧**（不跳的话图谱/计划/讲解/复盘全记成 `call`，等于没打标签）。`duration_ms` 单位就是毫秒（2026-10-03 修：`audit()` 里曾对已是毫秒的值又乘 1000，日志里 13 秒的调用记成 13125000；所有调用方传的都是 `(monotonic()-start)*1000`，已随 TC-AUDIT 的单位断言钉住）
-15. **AI 服务配置** — **已回退（2026-10-14，commit `ed25756`，可 cherry-pick）**：用户自填 key 的设置页整套下掉（页面 / 导航 ⚙ / `app_settings` 表 / `GET|PUT /api/settings`），回到 .env 供 key。**模型名唯一来源仍是 `settings.deepseek_model`**（19 处写死 2026-10-13 已收敛，这次没跟着回退；search.js 的 `WEBSEARCH_MODEL` 同源）。已知锁定：岗位推荐 / 资源联网搜索走 DeepSeek 专属 `/anthropic` 端点，换非 DeepSeek 服务时降级（返回空列表，页面已写明）
+15. **AI 服务配置** — **已回退（2026-10-14，commit `ed25756`，可 cherry-pick）**：用户自填 key 的设置页整套下掉（页面 / 导航 ⚙ / `app_settings` 表 / `GET|PUT /api/settings`），回到 .env 供 key。**模型名唯一来源仍是 `settings.deepseek_model`**（19 处写死 2026-10-13 已收敛，这次没跟着回退；search.js 的 `WEBSEARCH_MODEL` 同源）。已知锁定：岗位推荐 / 资源联网搜索走 DeepSeek 专属 `/anthropic` 端点，换非 DeepSeek 服务时降级（岗位推荐走 error 信封明确报错，不再是静默空列表）
 16. **首访引导（一次性聚光灯导览）** — driver.js（~5KB 零依赖），只在落地页 `/resumes` 自动弹一次；走完 / 跳过 / Esc 都算看过，`onboarding__tour_seen` 记 localStorage，之后永不再弹（**没有问号重开入口**）。步骤 5 步（2026-10-14 起，「未配 key 去设置」那步随设置页一起删）：无锚点欢迎步（居中）→ JD 分析 → 技能库 → 题库 → 收尾在「新建简历」按钮。**锚点走 `data-tour` 属性**（`core/services/onboarding.ts` 按名字引用，Layout 导航项 / ResumeList 按钮上挂着），认锚点不认文案 —— 改界面文字不会让导览指错；锚点没渲染出来就跳过该步，宁缺勿指错。**没做 checklist 新手卡**：应用状态一眼可见（简历列表空态、技能未验证、题库空态各自有 CTA），常驻面板为一次性需求不值当
 
 ## 端口配置
@@ -44,7 +44,7 @@
 | Word | docx v9 | 简历导出 `.docx`（`core/services/docxService.ts`）。**动态 import，独立 chunk（391KB），只点导出时才拉**，不进主 bundle |
 | 状态管理 | Zustand v5 | 零 DOM 依赖 |
 | 数据库 | SQLite + aiosqlite | 异步，无需额外部署 |
-| 测试 | pytest + httpx + vitest + Playwright | 后端 167 / 前端 96 / E2E 12 |
+| 测试 | pytest + httpx + vitest + Playwright | 后端 176 / 前端 101 / E2E 12 |
 
 ## 架构
 
@@ -143,7 +143,7 @@
 │  │                 / parse_resume_from_text / explain_topic /   │  │
 │  │                 generate_quiz_questions / cornell_prompts /  │  │
 │  │                 OCR + 多 Agent 评审管线                       │  │
-│  │  job_service.py: DeepSeek 联网搜索岗位 + 结构化解析           │  │
+│  │  job_service.py: 岗位推荐 workflow（画像/过滤/信封）     │  │
 │  │  feynman.py: 五级状态机 + 定级 + SSE + python-pptx 报告       │  │
 │  │  scoring.py: 分数落回图谱节点（自下而上，跨来源不平均）       │  │
 │  │  audit.py: AI 审计日志 + L1/L2 防注入（单点补丁包装）         │  │
@@ -180,7 +180,7 @@ frontend/
 │   │   ├── template.ts       ← ResumeTemplate / TemplateSection
 │   │   ├── skill.ts          ← Skill / LearningResource / InterviewQuestion
 │   │   ├── jd.ts             ← JDAnalysis / TechStackItem / GapAnalysis
-│   │   ├── job.ts            ← Job 岗位推荐
+│   │   ├── job.ts            ← Job / JobRefreshResult（信封）
 │   │   ├── feynman.ts        ← 费曼房间 / 消息 / 问题
 │   │   ├── quiz.ts           ← Question / QuizSession / GenerateRequest
 │   │   └── mockInterview.ts  ← MockInterview 会话与消息
@@ -208,7 +208,7 @@ frontend/
 │   │   ├── ResumePDF.tsx     ← @react-pdf renderer 组件（简历）
 │   │   ├── QuizPDF.tsx       ← @react-pdf renderer 组件（试题，showAnswers 控制含不含答案）
 │   │   ├── JDMatchTab.tsx    ← JD 匹配度标签页 (嵌入 ResumeEditor)
-│   │   ├── JobRecommend.tsx  ← 首页岗位推荐流动卡片 (marquee 悬停暂停)
+│   │   ├── JobRecommend.tsx  ← 首页岗位推荐流动卡片（信封 error/notice 槽）
 │   │   ├── JobDetailModal.tsx ← 岗位详情 + 匹配度分析 + 查看原帖
 │   │   ├── HighlightableMarkdown.tsx ← 划词高亮（渲染后 DOM 注入 <mark>）
 │   │   ├── LearningPanel.tsx ← 技能学习面板（多 topic 并发加载）
@@ -337,8 +337,9 @@ POST   /api/ai/skill-questions          → 技能面试题（JD 页点技术名
                                             走多 Agent 评审管线（2026-10-14 前是 learning-guide，产出学习路径）
 
 # 岗位推荐
-GET    /api/jobs                        → 岗位推荐缓存列表
-POST   /api/jobs/refresh                → 根据简历画像联网搜索刷新岗位
+GET    /api/jobs                        → 岗位推荐缓存列表（裸列表，含 posted_at）
+POST   /api/jobs/refresh                → 简历画像 → 一次联网搜索 → 代码校验/去重 → 信封
+                                          {status: ok|empty|error, message, jobs}（HTTP 恒 200）
 
 # 面试题库（quiz.py，挂在 /api 根上）
 POST   /api/questions/generate          → AI 出题（mode=practice 自定义题量 / mode=exam 固定 10+5+3）
@@ -382,9 +383,9 @@ PUT    /api/feynman/topics/:id/problems/:pid    → 标记解决 / 重开 {statu
 │  JD粘贴 → AI 分析 → tech_stack + analysis → 自动导入技能库  │
 │  编辑区块 → SectionForm → Zustand Store → API → SQLite     │
 │  AI润色 → POST /api/ai/polish/stream → SSE → 实时渲染       │
-│  岗位推荐 → 汇总简历画像 → POST /api/jobs/refresh →          │
-│            DeepSeek 联网搜索 → SQLite 缓存 → 首页流动卡片 →  │
-│            详情弹窗 → 分析匹配度 → JDMatchTab 匹配分+差距   │
+│  岗位推荐 → 画像 JSON → POST /api/jobs/refresh → 单次联网搜索 │
+│            联网搜索 → 解析 JSON → 代码闸门(30 天窗口/去重) →   │
+│            信封(ok|empty|error) → 缓存 → 卡片 → 详情弹窗      │
 │  JD图片 → POST /api/jd/analyze-image → OCR → analyze_jd      │
 │  BOSS扩展 → content.js 采集 → POST /api/jd/from-boss          │
 │  刷题/考试 → POST /api/questions/generate → 作答 →           │
@@ -408,7 +409,7 @@ PUT    /api/feynman/topics/:id/problems/:pid    → 标记解决 / 重开 {statu
 | **learning_resources** | id, skill_id(FK), title, url, type, completed | 学习资源 |
 | **interview_questions** | id, skill_id(FK), question, answer, difficulty | 面试题 |
 | **skill_notes** | id, skill_id(FK, CASCADE), unit_key, cornell(JSON 文本), updated_at | Cornell 笔记原文。`unit_key` = 图谱节点 id 逗号连接（`"4,5"` 是了解档合并的单元），老计划退回 `"step{n}"` —— **不用步骤号**：重新切分会让旧笔记静默错位。同 (skill_id, unit_key) 只有一条，PUT 覆盖 |
-| **jobs** | id, title, company, city, salary, experience, education, jd, url, created_at | 岗位推荐缓存（DeepSeek 联网搜索） |
+| **jobs** | id, title, company, city, salary, experience, education, jd, url, posted_at(String(10), **nullable; NULL=日期未知**), created_at | 岗位推荐缓存（DeepSeek 联网搜索 + 代码校验）。`posted_at` 只在能解析出真实日期时写；30 天窗口靠它筛，日期未知的行用 `created_at` 当代理 |
 | **questions** | id, type(single_choice/multi_choice/essay), question_text, options(JSON), correct_answer, skill_ids(JSON), node_id(图谱节点 id，空=不计分), jd_analysis_id(FK, SET NULL), created_at | AI 生成的题目。**`skill_ids` 是数字 JSON 数组（`[1, 2]`，不带引号）**，按技能筛题用 `Question.skill_id_list`（Python 过滤）—— SQL `LIKE '%"1"%'` 永远匹配不到，曾经就这么写的、静默返回空 |
 | **quiz_sessions** | id, mode(practice/exam), question_ids(JSON), status(in_progress/completed), score, total_questions, correct_count, started_at, completed_at | 答题场次 |
 | **quiz_answers** | id, session_id(FK, CASCADE), question_id(FK, CASCADE), user_answer, is_correct(问答题为 null), ai_score(0-100), ai_feedback, ai_reference, answered_at | 逐题作答与判分 |
@@ -541,7 +542,7 @@ require("fontkit").openSync("frontend/public/fonts/NotoSansSC-Regular.woff").has
 
 ## 测试体系
 
-详见 `tests/TEST_PLAN.md`。当前 **275 tests**（后端 167 + 前端 96 + E2E 12 ✅）。
+详见 `tests/TEST_PLAN.md`。当前 **289 tests**（后端 176 + 前端 101 + E2E 12 ✅）。
 
 **覆盖盲区**：见 `问题单.xlsx` 的 COV-x 行（原列在这里的 6 条已迁走，补上后记得改状态）。
 
@@ -606,15 +607,15 @@ curl -s http://localhost:8001/api/resumes | python -c "import json,sys; [print(r
 
 | 模块 | 进度 | 测试 |
 |------|------|------|
-| **后端 API** | 100% | 167/167 ✅ |
-| **前端 core 层** | 100% | 96/96 ✅ |
+| **后端 API** | 100% | 176/176 ✅ |
+| **前端 core 层** | 100% | 101/101 ✅ |
 | **前端 UI 层** | 100% | — |
 | **E2E 测试** | 部分 | 12/12 ✅（仅覆盖 3/6 导航） |
 | **部署 (Docker)** | 100% | — |
 | **BOSS 直聘集成** | 100% | — |
 | **模拟面试对话** | 100% 功能 / 0% 测试 | ❌ 6 个 endpoint 无测试 |
 | **面试题库（刷题+考试）** | 功能完成（PDF 导出 5/5 场景 + JD 关联出题） | 部分：generate（含 JD 语境，TC-JD-009）/ questions 列表 / submit 由 TC-SCORE 系列覆盖；sessions CRUD 仍无测试 |
-| **岗位推荐** | 100% | — |
+| **岗位推荐** | 100%（代码编排 workflow + 信封报错） | 17 后端 + 10 前端 ✅ |
 | **费曼教学** | 100% | 44/44 ✅ |
 
 ### 已知未完成 / 已知缺陷
@@ -681,7 +682,7 @@ python issues.py update 25 --status 已修复 --commit 1c42309 --fixed 2026-10-1
 | **Phase 8** | 费曼教学 · 数字学生（五级理解状态机 + SSE 流式对话 + 提问预算 + PPT 报告） | ✅ |
 | **Phase 9** | 多 Agent 评审管线（讲师+模拟用户双评审 + 棘轮重试，覆盖 3 个教学函数）+ 全量删除复习板块 | ✅ |
 | **Phase 10** | 面试题库（AI 出题 + 刷题/考试双模式 + 45 分钟倒计时 + AI 判卷 + 答题记录）· JD 图片 OCR · JD by-url / from-boss | ✅ |
-| **Phase 11** | 收尾加固：修 5 个静默失败 bug ✅ + 面试题 PDF 导出 ✅（5/5 ✅）+ 清死代码/技术债 ✅ + 技能模块 ⑦⑧ 收尾（工作台 + 卡片正面聚合）✅ + JD↔题打通 ✅ + 费曼判级改覆盖度（D12）✅ + 等待感知计时器（ElapsedTime）✅ + 问一问（笔记复盘 → 每单元对话，复盘端点全家已删）✅ + 简历区块上/下移（`sections.__order`）✅ + AI 服务设置页 ✅ → **2026-10-14 整套下掉**（回到 .env 供 key，单 commit 可 cherry-pick）✅ + 首访聚光灯导览（driver.js 一次性；data-tour 锚点；无 checklist / 无问号重开）✅ + 11 条问题单（模板切换 / 添加区块展开 / Edge 断点 lg→md / PDF 日期归一 / JD 出题+缓存 / JD 多选导入 / 工作台返回 / 技能去重 / 单元内容可收起+改名查漏补缺）✅ + 问题单迁 `问题单.xlsx`（带 commit_id / 是否测试 / 原因 / 时间）✅ + 补 quiz/mock-interview 测试 ⬜（用户暂缓） | 🚧 进行中 |
+| **Phase 11** | 收尾加固：修 5 个静默失败 bug ✅ + 面试题 PDF 导出 ✅（5/5 ✅）+ 清死代码/技术债 ✅ + 技能模块 ⑦⑧ 收尾（工作台 + 卡片正面聚合）✅ + JD↔题打通 ✅ + 费曼判级改覆盖度（D12）✅ + 等待感知计时器（ElapsedTime）✅ + 问一问（笔记复盘 → 每单元对话，复盘端点全家已删）✅ + 简历区块上/下移（`sections.__order`）✅ + AI 服务设置页 ✅ → **2026-10-14 整套下掉**（回到 .env 供 key，单 commit 可 cherry-pick）✅ + 首访聚光灯导览（driver.js 一次性；data-tour 锚点；无 checklist / 无问号重开）✅ + 11 条问题单（模板切换 / 添加区块展开 / Edge 断点 lg→md / PDF 日期归一 / JD 出题+缓存 / JD 多选导入 / 工作台返回 / 技能去重 / 单元内容可收起+改名查漏补缺）✅ + 岗位推荐重做成代码编排 workflow（画像 JSON / 单次搜索 / 30 天窗口 + 日期校验 / 信封报错；修 StrictMode 双跑）✅ + 问题单迁 `问题单.xlsx`（带 commit_id / 是否测试 / 原因 / 时间）✅ + 补 quiz/mock-interview 测试 ⬜（用户暂缓） | 🚧 进行中 |
 
 ### 文件清单
 
@@ -691,7 +692,7 @@ python issues.py update 25 --status 已修复 --commit 1c42309 --fixed 2026-10-1
 - `backend/app/models/` — **14 张 SQLAlchemy 表** (resume/template/jd_analysis/skill 4 张/job/quiz 3 张/mock_interview 2 张/feynman 3 张)
 - `backend/app/schemas/` — 7 个 Pydantic schema 模块
 - `backend/app/services/ai_service.py` — DeepSeek API (润色/分析/出题/面试/讲解/OCR) + 多 Agent 评审管线（Agent 基类 + 资深讲师/模拟用户评审 + review_pipeline 棘轮循环）
-- `backend/app/services/job_service.py` — DeepSeek 联网搜索岗位 (web_search_20250305 工具 + 结构化解析)
+- `backend/app/services/job_service.py` — 岗位推荐 workflow（画像结构化 / 单次联网搜索（web_search_20250305）/ 日期校验 / 去重 / JobSearchError 信封）
 - `backend/app/services/feynman.py` — 费曼教学核心（五级状态机 + 定级评估 + SSE 流式 + python-pptx 报告）
 - `backend/app/services/scoring.py` — 分数落回图谱节点（纯函数：叶=证据平均 / 父=有分子节点平均 / 跨来源取最深不平均）
 - `backend/app/services/audit.py` — AI 审计日志 + 防注入（L1 声明/定界符 + L2 注入检测，单点补丁配套）

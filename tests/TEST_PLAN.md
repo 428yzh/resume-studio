@@ -50,7 +50,7 @@ tests/
 - TC-RESUME-004: PUT /api/resumes/:id 更新简历
 - TC-RESUME-005: DELETE /api/resumes/:id 删除简历
 - TC-RESUME-006: POST /api/resumes/:id/export 导出 PDF
-- TC-RESUME-007: `_normalize_date` 日期归一 —— `2020年6月15日 / 2020年6月 / 2020.6 / 2020/6 / 2020-6 / 2020` 等写法都变 `YYYY-MM-DD`（缺项补 01）；`2019-2020` 这种年份区间原样保留不编造
+- TC-RESUME-007: `normalize_date` 日期归一 —— `2020年6月15日 / 2020年6月 / 2020.6 / 2020/6 / 2020-6 / 2020` 等写法都变 `YYYY-MM-DD`（缺项补 01）；`2019-2020` 这种年份区间原样保留不编造
 - TC-RESUME-008: 归一作用到 experience / education / certifications 的日期字段；「至今」→ end_date 清空 + `current: true`
 
 ### TC-TEMPLATE 系列
@@ -137,15 +137,24 @@ tests/
 - TC-AUDIT-005: 注入模式命中 → injection=1，内容仍被定界符包裹（数据化，不拦截）
 - TC-AUDIT-006: 流式调用消费完才打点，usage 取最后 chunk
 
-### TC-JOB 系列（岗位推荐）
+### TC-JOB 系列（岗位推荐 workflow，test_jobs.py；2026-10-15 重写）
 - TC-JOB-001: GET /api/jobs 无数据时返回空列表
-- TC-JOB-002: POST /api/jobs/refresh 搜索失败时保留旧岗位
-- TC-JOB-003: POST /api/jobs/refresh 搜索成功替换旧岗位
-- TC-JOB-004: GET /api/jobs 返回已缓存岗位
-- TC-JOB-005: build_search_query 汇总多份简历画像
-- TC-JOB-006: build_search_query 无简历时返回默认搜索词
-- TC-JOB-007: _parse_jobs_json 解析带代码块的 JSON
-- TC-JOB-008: _parse_jobs_json 无效输出返回空列表
+- TC-JOB-002: POST /api/jobs/refresh 搜索失败（JobSearchError）→ `status=="error"` + message 可读 + 旧岗位仍在（信封语义，语义反转于旧版「静默保留」）
+- TC-JOB-003: POST /api/jobs/refresh 搜索成功 → `status=="ok"` + message 含统计 + 旧行被替换 + posted_at 落库 roundtrip
+- TC-JOB-004: GET /api/jobs 返回已缓存岗位（posted_at 缺省为 null）
+- TC-JOB-005: build_search_profile 三源合并技能（技能块 + projects[].tech_stack 切分 + 技能库 name；target_position 空则 header.title 兜底；忽略大小写去重；查不到城市/过往职位）
+- TC-JOB-005b: build_search_profile 技能上限 PROFILE_MAX_SKILLS
+- TC-JOB-006: build_search_profile 三源全空 → 兜底 FALLBACK_POSITION
+- TC-JOB-007: _extract_json_array 解析带代码块的 JSON / _clean_job_item 字段白名单校验（title 非空 + url http(s)）
+- TC-JOB-008: _extract_json_array 无效输出返回 **None**（与合法 `[]` 严格区分 —— 「失败 vs 真没找到」的钉子）
+- TC-JOB-009: classify_posted_at 六分支（today−30 边界 ok / today+1 ok / today+2 unknown / 2014 年 unknown / ISO 带 T ok / 解析失败 unknown），today 固定传参
+- TC-JOB-010: filter_and_dedupe —— stale 丢弃、unknown 置 null 保留、归一 url + (title, company) 双键去重、stats 计数准确
+- TC-JOB-011: normalize_url（剥 query/fragment、去尾斜杠、host 小写；path 大小写保留）
+- TC-JOB-012: 端到端管线（patch `_call_search_api`，混「3天前」/未来日期/40 天前/重复 url → 只留新鲜去重后的）
+- TC-JOB-013: 无 key → JobSearchError 且不触网
+- TC-JOB-014: 模型输出无 JSON 数组 → JobSearchError（不再静默空列表）
+- TC-JOB-015: 模型真返回 `[]` → 端点 `status=="empty"` + 缓存被替换为空
+- TC-JOB-016: error 路径 prune 超窗缓存（40 天前行 + NULL 但 created_at 很老行被清，新鲜行保留）
 
 ### TC-FEYN 系列（费曼教学 · 数字学生）
 - TC-FEYN-001: clamp_level 上升最多 +1（禁跳级，L5 需先到 L4）
@@ -272,9 +281,13 @@ tests/
 - TC-STORE-SKILL-002: SkillStore 更新熟练度
 - TC-STORE-SKILL-003: SkillStore 按分类筛选
 - TC-STORE-SKILL-004: generateLearningPlan AI 降级返回 → 退回输入表单 + 报错可重试；正常返回 → 设置计划
-- TC-STORE-JOB-001: JobStore 读取岗位缓存
-- TC-STORE-JOB-002: JobStore 刷新岗位
+- TC-STORE-JOB-001: JobStore 读取岗位缓存（fetch 不清 notice —— 它是挂载自动刷新的门控标记）
+- TC-STORE-JOB-002: refresh ok 信封 → jobs 替换 + notice=message + error 清空
 - TC-STORE-JOB-003: isJobsStale 岗位缓存过期判断
+- TC-STORE-JOB-004: refresh error 信封 → error=message、**旧缓存保留**、notice 清空、不抛
+- TC-STORE-JOB-005: refresh empty 信封 → jobs 清空 + notice=message
+- TC-STORE-JOB-006: refresh 网络失败（信封之外）→ error 有值、jobs 不动、不抛
+- TC-STORE-JOB-007: refresh 并发守卫 —— 连续两次调用只发一次请求（StrictMode 双跑回归钉子）
 - TC-STORE-CHAT-001: ChatStore open 开场 —— 发 `messages: []`、流式收字落成 AI 消息、opened=true
 - TC-STORE-CHAT-002: 已开过的单元再 open **零请求**（每单元单例，点开不重载——结论 2/16）
 - TC-STORE-CHAT-003: 每单元隔离 —— `{skill}__{unit}` 两个会话互不干扰
