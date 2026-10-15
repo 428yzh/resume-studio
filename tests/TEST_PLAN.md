@@ -261,18 +261,19 @@ tests/
 > docx 走动态 import 独立 chunk（391KB），只点「导出 Word」时才拉取。
 
 ### TC-TOUR 系列（首访导览，onboarding.test.ts）
-- TC-TOUR-001: `buildTourSteps` —— 首步无锚点（居中欢迎弹）；末步锚在「新建简历」；每步锚点互不重复、都有标题和正文
-- TC-TOUR-002: 「看过」标记 —— 默认 false；`markTourSeen()` 后 `tourSeen()` 为 true 且 `localStorage` 里是 `"1"`
+- TC-TOUR-001: 导览注册表（`TOURS`）—— 每个导览步骤非空、每步有标题和正文、同导览内锚点不重复；welcome 首步无锚点（居中欢迎弹）、末步锚在「新建简历」；jd-result 全带锚点
+- TC-TOUR-002: 「看过」标记按导览 id 隔离 —— 默认 false；键名固定 `onboarding__tour__{id}`；标记一个导览不影响另一个；旧单键 `onboarding__tour_seen` 只读、只当 welcome 看过（老用户不重弹落地页）；localStorage 抛错时当看过
 
-> 锚点走 `data-tour` 属性，不绑文案（改界面文字不会让导览指错）；`Layout.tsx` 的导航项和 `ResumeList.tsx` 的「新建简历」按钮挂着锚点，改锚点名要同步 `onboarding.ts`。
-> driver.js 装配（400ms 延迟避开入场动画、锚点缺失跳步、`onDestroyed` 记标记）在 `AppTour.tsx`，UI 层无单测，由 E2E 覆盖。
+> 锚点走 `data-tour` 属性，不绑文案（改界面文字不会让导览指错）；`Layout.tsx` 导航项 / `ResumeList.tsx`「新建简历」/ `JDAnalysis.tsx` 结果区四个锚点（jd-import / jd-tech-list / jd-questions / jd-history）挂着，改锚点名要同步 `onboarding.ts`。
+> 加一份导览 = `TOURS` 加一个条目 + 页面挂 `<AppTour tourId="新id" />`（「看过」标记自动按 id 隔离）。
+> driver.js 装配（400ms 延迟避开入场动画、锚点缺失跳步、`onDestroyed` 记标记、卸载 destroy 防孤儿弹层）在 `AppTour.tsx`，UI 层无单测，由 E2E 覆盖。
 
 ### TC-E2E 系列（Playwright，frontend/e2e/*.spec.ts）
 - TC-E2E-SKILLS-001（重挂回归，2026-10-08）：触发一次纯本地 state 重渲染（开/关添加表单），断言先前捕获的卡片 DOM 节点 `isConnected` 仍为 true。内联组件定义（组件体内写 `function SkillCard`）会让父级每次重渲染换掉组件类型 → 整张网格卸载重挂 → 卡片入场动画重播 = 「一打字整页刷新」；重挂则旧节点 detach，断言失败。
 - TC-E2E-RESUME-001（区块移动，resume.spec.ts）：编辑器里把「教育背景」上移一格 → 列表顺序立刻变 → 保存（等 PUT 200）→ 刷新后顺序仍在（顺序真的落进 `sections.__order`，不是前端临时态）。清理由 describe 的 afterEach API DELETE 兜底
 - 坑：`allTextContents()` 不等渲染，刷新后立刻读会读到空数组 —— 用例用 `expect.poll` 等顺序出现
-- TC-E2E-TOUR-001（首访导览，onboarding.spec.ts）：全新 context（Playwright 默认无 localStorage）→ 进 `/resumes` 弹「欢迎使用 Resume Pro」→ 关闭 → 标记落 localStorage → 刷新等 900ms 不再弹
-- 坑：导览会盖住整页，且只在落地页 `/resumes` 弹 —— 访问该路径的 spec（navigation / resume）必须 `addInitScript` 预置 `onboarding__tour_seen`，否则连导航都点不到；断言「不再弹」要先等过 400ms 的延迟窗口，否则「还没弹」会被误当成「不弹了」
+- TC-E2E-TOUR-001（首访导览，onboarding.spec.ts）：全新 context（Playwright 默认无 localStorage）→ 进 `/resumes` 弹「欢迎使用 Resume Pro」→ 关闭 → 标记落 `onboarding__tour__welcome` → 刷新等 900ms 不再弹。jd-result 导览需真跑一次 AI 分析，e2e 无 key（降级壳不置开关）弹不出 → 人工冒烟
+- 坑：导览会盖住整页，且只在落地页 `/resumes` 弹 —— 访问该路径的 spec（navigation / resume）必须 `addInitScript` 预置看过键，否则连导航都点不到（它们种的是旧键 `onboarding__tour_seen`，靠迁移对 welcome 继续生效）；断言「不再弹」要先等过 400ms 的延迟窗口，否则「还没弹」会被误当成「不弹了」
 
 ### TC-STORE 系列
 - TC-STORE-RESUME-001: ResumeStore 创建简历
