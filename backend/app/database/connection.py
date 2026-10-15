@@ -88,3 +88,9 @@ async def init_db():
             ))
         except OperationalError:
             pass  # column already exists
+        try:
+            await conn.execute(text(
+                "ALTER TABLE jobs ADD COLUMN posted_at VARCHAR(10)"
+            ))
+        except OperationalError:
+            pass  # column already exists

@@ -1,7 +1,7 @@
 """TC-RESUME 系列：简历 CRUD + 导入日期归一"""
 import pytest
 
-from app.services.ai_service import _normalize_date, _normalize_resume_dates
+from app.services.ai_service import normalize_date, _normalize_resume_dates
 
 
 @pytest.mark.asyncio
@@ -79,7 +79,7 @@ class TestResumes:
 ])
 def test_normalize_date(raw, expected):
     """TC-RESUME-007: 日期归一 —— <input type="date"> 只认 YYYY-MM-DD，别的写法渲染成空白"""
-    assert _normalize_date(raw) == expected
+    assert normalize_date(raw) == expected
 
 
 def test_normalize_resume_dates_sections():

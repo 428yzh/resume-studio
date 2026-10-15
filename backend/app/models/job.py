@@ -14,4 +14,5 @@ class Job(Base):
     education = Column(String(100), default="")
     jd = Column(Text, default="")  # 任职要求摘要
     url = Column(String(500), default="", index=True)
+    posted_at = Column(String(10), nullable=True)  # 发布日期 YYYY-MM-DD；NULL = 日期未知
     created_at = Column(DateTime, server_default=func.now())

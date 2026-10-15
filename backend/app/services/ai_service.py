@@ -1313,11 +1313,12 @@ _DATE_RE = re.compile(r"^\s*(\d{4})\s*[-./年]?\s*(\d{1,2})?\s*[-./月]?\s*(\d{1
 _PRESENT_RE = re.compile(r"^(至今|现在|今|present|now)$", re.I)
 
 
-def _normalize_date(value) -> str:
+def normalize_date(value) -> str:
     """日期归一成 YYYY-MM-DD，缺月日补 01；解析不了（如年份区间、乱文）原样返回。
 
     前端的 <input type="date"> 只认 YYYY-MM-DD，其它写法渲染成空白且不报错 ——
-    这就是「导入简历年月日无法解析」的机制。"""
+    这就是「导入简历年月日无法解析」的机制。
+    公开函数：job_service 的岗位日期校验也用它（「原样返回」即「无法解析」信号）。"""
     m = _DATE_RE.match(str(value).strip())
     if not m:
         return value
@@ -1340,7 +1341,7 @@ def _normalize_resume_dates(result: dict) -> dict:
                 continue
             for f in fields:
                 if item.get(f):
-                    item[f] = _normalize_date(item[f])
+                    item[f] = normalize_date(item[f])
     # 「至今」不是日期：端日期清空并勾上「在职中」（只有 experience 有 current 字段）
     for item in sections.get("experience") or []:
         if isinstance(item, dict) and _PRESENT_RE.match(str(item.get("end_date") or "").strip()):
