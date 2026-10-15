@@ -9,7 +9,7 @@ import { api } from "@core/api/client";
 import { exportQuestionsToPDF } from "@core/services/pdfService";
 import AIErrorBox from "@web/components/AIErrorBox";
 import { isUnavailable, hasUnavailableField } from "@core/services/aiDegrade";
-import { cacheGetJSON, cacheSet, questionsCacheKey } from "@core/services/localCache";
+import { cacheGetJSON, cacheSet, questionsCacheKey, hasQuestions } from "@core/services/localCache";
 import { useEntrance, entrance } from "@web/hooks/useEntrance";
 
 interface AnalysisResult {
@@ -190,9 +190,9 @@ export default function JDAnalysis() {
   }, [inputMode, handlePaste]);
 
   const handleLoadQuestions = async (techName: string, category: string, requiredLevel: string = "了解") => {
-    // 已有内容（内存或 localStorage）直接展开，不再调 AI
+    // 已有内容（内存或 localStorage）直接展开，不再调 AI（空题列表不算已加载）
     const cached = skillQuestions[techName] ?? cacheGetJSON<SkillQuestions>(questionsCacheKey(techName, requiredLevel));
-    if (cached && !hasUnavailableField(cached)) {
+    if (cached && hasQuestions(cached) && !hasUnavailableField(cached)) {
       if (!skillQuestions[techName]) setSkillQuestions((prev) => ({ ...prev, [techName]: cached }));
       setActiveTech(activeTech === techName ? null : techName);
       return;
@@ -211,6 +211,9 @@ export default function JDAnalysis() {
         // 降级内容不当作已加载：显示内联错误 + 重试，避免「重新生成」死按钮
         if (hasUnavailableField(data)) {
           setQuestionsErrors((prev) => ({ ...prev, [techName]: "AI 服务暂不可用，请稍后再试" }));
+        } else if (!hasQuestions(data)) {
+          // 空结果不当已加载：进错误框带重试，也不写缓存（写进去就再也调不出 AI 了）
+          setQuestionsErrors((prev) => ({ ...prev, [techName]: "没生成出题目，请重试" }));
         } else {
           setSkillQuestions((prev) => ({ ...prev, [techName]: data }));
           cacheSet(questionsCacheKey(techName, requiredLevel), JSON.stringify(data));

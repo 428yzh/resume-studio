@@ -39,3 +39,9 @@ export function cacheGetJSON<T>(key: string): T | null {
 export function questionsCacheKey(tech: string, level: string) {
   return `jd_questions__${tech}__${level}`;
 }
+
+/** 题目是否真拿到了。空的 `{questions: []}` 是「HTTP 200 但解析没出题」的产物 ——
+ *  当成已加载会永久命中缓存分支，用户再点也不会重调 AI（2026-10-15 实测）。 */
+export function hasQuestions(value: { questions?: unknown } | null | undefined): boolean {
+  return Array.isArray(value?.questions) && value.questions.length > 0;
+}

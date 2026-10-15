@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { cacheGet, cacheSet, cacheGetJSON, questionsCacheKey } from "../core/services/localCache";
+import { cacheGet, cacheSet, cacheGetJSON, questionsCacheKey, hasQuestions } from "../core/services/localCache";
 
 describe("TC-CACHE: localStorage 缓存信封", () => {
   beforeEach(() => localStorage.clear());
@@ -22,5 +22,13 @@ describe("TC-CACHE: localStorage 缓存信封", () => {
     localStorage.setItem("legacy", "纯文本");
     expect(cacheGet("legacy")).toBe("纯文本");
     expect(cacheGetJSON("legacy")).toBeNull();
+  });
+
+  it("hasQuestions：空题列表不算「已加载」—— 否则缓存分支永久命中，再点也不再调 AI", () => {
+    expect(hasQuestions({ questions: [] })).toBe(false);
+    expect(hasQuestions({})).toBe(false);
+    expect(hasQuestions(null)).toBe(false);
+    expect(hasQuestions(undefined)).toBe(false);
+    expect(hasQuestions({ questions: [{ question: "Q" }] })).toBe(true);
   });
 });
