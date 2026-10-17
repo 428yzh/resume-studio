@@ -43,7 +43,7 @@
 | Word | docx v9 | 简历导出 `.docx`（`core/services/docxService.ts`）。**动态 import，独立 chunk（391KB），只点导出时才拉**，不进主 bundle |
 | 状态管理 | Zustand v5 | 零 DOM 依赖 |
 | 数据库 | SQLite + aiosqlite | 异步，无需额外部署 |
-| 测试 | pytest + httpx + vitest + Playwright | 后端 179 / 前端 106 / E2E 12 |
+| 测试 | pytest + httpx + vitest + Playwright | 后端 185 / 前端 110 / E2E 12 |
 
 ## 架构
 
@@ -349,6 +349,7 @@ DELETE /api/questions/:id               → 删除题目
 POST   /api/quiz/sessions               → 创建答题场次
 GET    /api/quiz/sessions               → 答题记录列表 (?mode= &status=)
 GET    /api/quiz/sessions/:id           → 场次详情（含题目 + 作答 + 判分）
+DELETE /api/quiz/sessions/:id           → 删除场次（级联删除作答记录）
 POST   /api/quiz/sessions/:id/submit    → 交卷（选择题直接比对，问答题 AI 评分）
 
 # 模拟面试
@@ -540,7 +541,7 @@ require("fontkit").openSync("frontend/public/fonts/NotoSansSC-Regular.woff").has
 
 ## 测试体系
 
-详见 `tests/TEST_PLAN.md`。当前 **297 tests**（后端 179 + 前端 106 + E2E 12 ✅）。
+详见 `tests/TEST_PLAN.md`。当前 **307 tests**（后端 185 + 前端 110 + E2E 12 ✅）。
 
 **覆盖盲区**：见 `问题单.xlsx` 的 COV-x 行（原列在这里的 6 条已迁走，补上后记得改状态）。
 
@@ -605,14 +606,14 @@ curl -s http://localhost:8001/api/resumes | python -c "import json,sys; [print(r
 
 | 模块 | 进度 | 测试 |
 |------|------|------|
-| **后端 API** | 100% | 179/179 ✅ |
-| **前端 core 层** | 100% | 106/106 ✅ |
+| **后端 API** | 100% | 185/185 ✅ |
+| **前端 core 层** | 100% | 110/110 ✅ |
 | **前端 UI 层** | 100% | — |
 | **E2E 测试** | 部分 | 12/12 ✅（仅覆盖 3/6 导航） |
 | **部署 (Docker)** | 100% | — |
 | **BOSS 直聘集成** | 100% | — |
 | **模拟面试对话** | 100% 功能 / 0% 测试 | ❌ 6 个 endpoint 无测试 |
-| **面试题库（刷题+考试）** | 功能完成（PDF 导出 5/5 场景 + JD 关联出题） | 部分：generate（含 JD 语境，TC-JD-009）/ questions 列表 / submit 由 TC-SCORE 系列覆盖；sessions CRUD 仍无测试 |
+| **面试题库（刷题+考试）** | 功能完成（PDF 导出 5/5 场景 + JD 关联出题 + 场次删除） | generate（含 JD 语境，TC-JD-009）/ questions 列表 / submit 由 TC-SCORE 系列覆盖；sessions CRUD + 删除级联由 TC-SESSION 系列覆盖 |
 | **岗位推荐** | 100%（代码编排 workflow + 信封报错） | 17 后端 + 10 前端 ✅ |
 | **费曼教学** | 100% | 44/44 ✅ |
 
@@ -680,7 +681,7 @@ python issues.py update 25 --status 已修复 --commit 1c42309 --fixed 2026-10-1
 | **Phase 8** | 费曼教学 · 数字学生（五级理解状态机 + SSE 流式对话 + 提问预算 + PPT 报告） | ✅ |
 | **Phase 9** | 多 Agent 评审管线（讲师+模拟用户双评审 + 棘轮重试，覆盖 3 个教学函数）+ 全量删除复习板块 | ✅ |
 | **Phase 10** | 面试题库（AI 出题 + 刷题/考试双模式 + 45 分钟倒计时 + AI 判卷 + 答题记录）· JD 图片 OCR · JD by-url / from-boss | ✅ |
-| **Phase 11** | 收尾加固：修 5 个静默失败 bug ✅ + 面试题 PDF 导出 ✅（5/5 ✅）+ 清死代码/技术债 ✅ + 技能模块 ⑦⑧ 收尾（工作台 + 卡片正面聚合）✅ + JD↔题打通 ✅ + 费曼判级改覆盖度（D12）✅ + 等待感知计时器（ElapsedTime）✅ + 问一问（笔记复盘 → 每单元对话，复盘端点全家已删）✅ + 简历区块上/下移（`sections.__order`）✅ + AI 服务设置页 ✅ → **2026-10-14 整套下掉**（回到 .env 供 key，单 commit 可 cherry-pick）✅ + 首访聚光灯导览（driver.js 一次性；data-tour 锚点；无 checklist / 无问号重开）✅ + 11 条问题单（模板切换 / 添加区块展开 / Edge 断点 lg→md / PDF 日期归一 / JD 出题+缓存 / JD 多选导入 / 工作台返回 / 技能去重 / 单元内容可收起+改名查漏补缺）✅ + 岗位推荐重做成代码编排 workflow（画像 JSON / 单次搜索 / 30 天窗口 + 日期校验 / 信封报错；修 StrictMode 双跑）✅ + 问题单迁 `问题单.xlsx`（带 commit_id / 是否测试 / 原因 / 时间）✅ + JD 分析成功后的结果页引导（导览注册表 / 标记按 id 隔离 / 旧键迁移）✅ + 补 quiz/mock-interview 测试 ⬜（用户暂缓） | 🚧 进行中 |
+| **Phase 11** | 收尾加固：修 5 个静默失败 bug ✅ + 面试题 PDF 导出 ✅（5/5 ✅）+ 清死代码/技术债 ✅ + 技能模块 ⑦⑧ 收尾（工作台 + 卡片正面聚合）✅ + JD↔题打通 ✅ + 费曼判级改覆盖度（D12）✅ + 等待感知计时器（ElapsedTime）✅ + 问一问（笔记复盘 → 每单元对话，复盘端点全家已删）✅ + 简历区块上/下移（`sections.__order`）✅ + AI 服务设置页 ✅ → **2026-10-14 整套下掉**（回到 .env 供 key，单 commit 可 cherry-pick）✅ + 首访聚光灯导览（driver.js 一次性；data-tour 锚点；无 checklist / 无问号重开）✅ + 11 条问题单（模板切换 / 添加区块展开 / Edge 断点 lg→md / PDF 日期归一 / JD 出题+缓存 / JD 多选导入 / 工作台返回 / 技能去重 / 单元内容可收起+改名查漏补缺）✅ + 岗位推荐重做成代码编排 workflow（画像 JSON / 单次搜索 / 30 天窗口 + 日期校验 / 信封报错；修 StrictMode 双跑）✅ + 问题单迁 `问题单.xlsx`（带 commit_id / 是否测试 / 原因 / 时间）✅ + JD 分析成功后的结果页引导（导览注册表 / 标记按 id 隔离 / 旧键迁移）✅ + 答题场次删除（GAP-1）+ sessions CRUD 测试（COV-1）✅ + 补 quiz/mock-interview 测试 ⬜（用户暂缓） | 🚧 进行中 |
 
 ### 文件清单
 
@@ -712,8 +713,8 @@ python issues.py update 25 --status 已修复 --commit 1c42309 --fixed 2026-10-1
 - `frontend/src/` — App.tsx (路由, 16 条) / main.tsx (入口)
 
 **测试**
-- `backend/tests/` — conftest + 14 个测试模块 (health/resumes/templates/skills/jd_analysis/jobs/feynman/feynman_problems/review_pipeline/ai_audit/knowledge_graph/scoring/test_skill_chat 的 TC-CHAT / TC-PLAN 系列)
-- `frontend/tests/` — 15 个 vitest 测试文件 (api_client/models/resume_service/resume_store/skill_store/job_store/feynman_store/chat_store/local_cache/highlights/knowledge_graph/score_map/elapsed_time/docx_service/onboarding)
+- `backend/tests/` — conftest + 15 个测试模块 (health/resumes/templates/skills/jd_analysis/jobs/feynman/feynman_problems/review_pipeline/ai_audit/knowledge_graph/scoring/quiz_sessions/test_skill_chat 的 TC-CHAT / TC-PLAN 系列)
+- `frontend/tests/` — 16 个 vitest 测试文件 (api_client/models/resume_service/resume_store/skill_store/job_store/feynman_store/chat_store/quiz_store/local_cache/highlights/knowledge_graph/score_map/elapsed_time/docx_service/onboarding)
 - `frontend/e2e/` — 5 个 Playwright 规范 (12 个 test)
 
 ## Docker 部署

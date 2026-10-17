@@ -1,12 +1,14 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuizStore } from "@core/stores/quizStore";
 import LoadingDots from "@web/components/LoadingDots";
+import ConfirmDialog from "@web/components/ConfirmDialog";
 import { useEntrance, entrance } from "@web/hooks/useEntrance";
 
 export default function QuizRecords() {
   const navigate = useNavigate();
-  const { sessions, loading, fetchSessions } = useQuizStore();
+  const { sessions, loading, fetchSessions, deleteSession } = useQuizStore();
+  const [deleteTarget, setDeleteTarget] = useState<number | null>(null);
   const { mounted } = useEntrance();
 
   useEffect(() => {
@@ -104,6 +106,12 @@ export default function QuizRecords() {
                       查看
                       <span className="transition-transform duration-200 hover:translate-x-0.5">→</span>
                     </button>
+                    <button
+                      onClick={() => setDeleteTarget(s.id)}
+                      className="ml-3 text-xs text-red/60 hover:text-red font-medium transition-colors"
+                    >
+                      删除
+                    </button>
                   </td>
                 </tr>
               ))}
@@ -111,6 +119,19 @@ export default function QuizRecords() {
           </table>
         </div>
       )}
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title="删除答题记录"
+        message="删除后无法恢复，该场次的作答与判分结果会一并删除。"
+        onConfirm={async () => {
+          if (deleteTarget !== null) {
+            await deleteSession(deleteTarget);
+            setDeleteTarget(null);
+          }
+        }}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

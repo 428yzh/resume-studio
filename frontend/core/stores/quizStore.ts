@@ -23,6 +23,7 @@ interface QuizState {
   fetchSession: (id: number) => Promise<void>;
   submitSession: (sessionId: number, answers: Record<number, string>) => Promise<void>;
   fetchSessions: () => Promise<void>;
+  deleteSession: (id: number) => Promise<void>;
   setAnswer: (questionId: number, answer: string) => void;
   clearGenerated: () => void;
 }
@@ -95,6 +96,17 @@ export const useQuizStore = create<QuizState>((set, get) => ({
       set({ sessions, loading: false });
     } catch (e) {
       set({ error: (e as Error).message, loading: false });
+    }
+  },
+
+  deleteSession: async (id: number) => {
+    set({ error: null });
+    try {
+      await api.del(`/api/quiz/sessions/${id}`);
+      set((s) => ({ sessions: s.sessions.filter((x) => x.id !== id) }));
+    } catch (e) {
+      // 与 deleteResume / deleteSkill 一致：删除失败只记错误，不抛给调用方
+      set({ error: (e as Error).message });
     }
   },
 

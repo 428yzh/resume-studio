@@ -129,6 +129,14 @@ tests/
 - TC-SCORE-013: 交卷时 AI 评分挂掉 → `ai_score` 存 null（未测≠0）—— 回归：曾存 0，把「没评到」冒充成「AI 判了 0 分」
 - TC-SCORE-014: 多选题 AI 写的 `"A, C"`（带空格）→ 用户 `"C,A"` 仍判对（选项字母归一化后集合比对；生成 prompt 也补了 multi_choice 返回示例 + 无空格约束）
 
+### TC-SESSION 系列（答题场次 CRUD，test_quiz_sessions.py）
+- TC-SESSION-001: 创建场次 201 —— mode / question_ids / 题量 / in_progress
+- TC-SESSION-002: 列表返回全部场次；`?mode=` / `?status=` 各自生效
+- TC-SESSION-003: 详情带题目与作答；交卷后能读到判分结果
+- TC-SESSION-004: 不存在的场次详情 → 404
+- TC-SESSION-005: **删除场次 204，作答记录级联删除**（GAP-1：场次原先只能看不能删）
+- TC-SESSION-006: 删除不存在的场次 → 404
+
 ### TC-AUDIT 系列（AI 审计日志 + 防注入，test_ai_audit.py）
 - TC-AUDIT-001: 一次调用落一行 —— feature/status/token/全文 response；L1 加固（system 声明 + `<user_input>` 包裹）
 - TC-AUDIT-002: **feature 取调用方函数名**，跳过共同帧（`Agent.call`：图谱/计划/讲解/复盘；`_chat_json`：费曼定级/覆盖度。不跳则全记成共同帧名，等于没打标签）
@@ -297,6 +305,10 @@ tests/
 - TC-STORE-CHAT-004: 开场失败 → error 置位、无残留半截；retry 重发开场成功（结论 18）
 - TC-STORE-CHAT-005: 回复中途断 → 保留半截 AI 文字 + error；retry 重发该轮、半截被替换不重复追加（结论 19）
 - TC-STORE-CHAT-006: ask 追加 user 消息，请求体带对话历史（截断后）
+- TC-STORE-QUIZ-001: QuizStore fetchSessions 载入场次列表
+- TC-STORE-QUIZ-002: QuizStore createSession POST 题目 id 并返回场次
+- TC-STORE-QUIZ-003: QuizStore deleteSession 调 DELETE 并从列表移除（GAP-1）
+- TC-STORE-QUIZ-004: 删除失败 → 记错误、不抛出，列表不动（与 deleteResume/deleteSkill 一致）
 
 ### TC-HL 系列（划词高亮）
 - TC-HL-001: applyHighlights 基础匹配/多处高亮

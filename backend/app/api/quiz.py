@@ -278,6 +278,14 @@ async def get_session(session_id: int, db: AsyncSession = Depends(get_db)):
     return {**session_dict, "questions": questions, "answers": answers}
 
 
+@router.delete("/quiz/sessions/{session_id}", status_code=204)
+async def delete_session(session_id: int, db: AsyncSession = Depends(get_db)):
+    result = await db.execute(delete(QuizSession).where(QuizSession.id == session_id))
+    if result.rowcount == 0:
+        raise HTTPException(status_code=404, detail="场次不存在")
+    await db.commit()
+
+
 @router.post("/quiz/sessions/{session_id}/submit")
 async def submit_session(
     session_id: int,
