@@ -10,7 +10,7 @@
 4. **PDF 简历导入** — 上传 PDF 文件，AI 自动解析为结构化 sections 数据
 5. **JD 匹配度分析** — 简历技能 vs JD 技术栈的差距分析，定位学习方向
 6. **技能库管理** — 技能 CRUD、分类筛选、自评熟练度滑块、学习资源和面试题关联。**不允许重复**：`POST /api/skills` 按归一化名（去空白 + 忽略大小写）查重，命中 409（手建 / JD 导入 / 批量导入都走这一个端点，拦一次全覆盖）；批量走 `POST /api/skills/bulk`（已有跳过不报错）。**`proficiency` 可空，`NULL` = 用户没表态（UI 显示「未验证」）**，绝不用 0 或 50 冒充自评；新建表单不预填、不落库，只有用户拖过滑块才算自评。**备注为新建必填**：出题时它是该技能唯一的语境（见 #9），空的备注会让歧义技能名退化成裸名字。**知识图谱 + 学习计划**：AI 生成一次严格树（≤3 层 / 顶层 4-6 个，服务端发号 `1 / 1.2 / 1.2.3`），学习计划 = 把图谱切成单元（每单元带 `node_ids`）；笔记按图谱节点 id 归属（`skill_notes.unit_key`）。**问一问（2026-10-10 取代复盘⑤）**：`POST /api/skills/:id/notes/chat` —— 每单元一条对话（SSE）：开场（`messages: []`）AI 先读一遍笔记做简短点评 + 指不足，之后就是聊天；不判分、不落库，对话只活在内存里。服务端无状态，每轮现拼语境（技能备注 + 这块图谱 + 最新笔记原文）。**卡片正面（⑧收尾）**：覆盖率条 + 状态胶囊四态（未生成图谱 / 大部分未测 / 有缺口 / 状态可信），数字全部来自列表接口的 `graph_summary`（一份来源，前端不另算），覆盖率只数直接证据。**技能工作台（⑦）**：`/skills/:id` —— 分数地图（分数 / 覆盖率双模式）+ 学习单元列表 + 点节点看「这一分怎么算出来的」，单元学习面板在页内；**没有「重新生成图谱」按钮（A5）**：节点 id 是分数落点和笔记归属的锚，重生成会把它们全冲掉
-7. **岗位推荐** — **代码编排 workflow（不是 agent）**：简历画像结构化 JSON（目标岗位 + 技能三源合并：技能块 / 项目技术栈 / 技能库；**不看城市与过往职位**）→ 单次 DeepSeek 联网搜索工具调用（`job_service.py::search_jobs`）→ 输出解析（`_extract_json_array`，`None`=失败 ≠ 合法 `[]`，这是「失败 vs 真没找到」的钉子）→ **代码闸门**（`classify_posted_at` 30 天窗口 + 日期真实性校验、归一 url + title/company 双键去重）→ **信封报错**（`{status: ok|empty|error, message, jobs}`，HTTP 恒 200；失败 = 无 key / 网络 / 输出无数组，error 只报错不丢缓存且顺手 prune 超窗行）。首页流动卡片 + 详情弹窗一键匹配分析 + 查看原帖；卡片/弹窗显示 `posted_at`（模型看不到日期写 NULL，保留不猜）。**不做匹配打分**：语义匹配难量化、让 AI 打分也不合适，详情弹窗已有 AI 匹配分析兜底
+7. **岗位推荐** — **代码编排 workflow（不是 agent）**：简历画像结构化 JSON（目标岗位 + 技能三源合并：技能块 / 项目技术栈 / 技能库；**不看城市与过往职位**）→ 单次 DeepSeek 联网搜索工具调用（多组查询词收 15-20 条候选，只出中国大陆岗位；`job_service.py::search_jobs`）→ 输出解析（`_extract_json_array`，`None`=失败 ≠ 合法 `[]`，这是「失败 vs 真没找到」的钉子）→ **代码闸门**（海外排除 `is_overseas`：纯拉丁城市名 / 海外词表即丢、城市空不猜；`classify_posted_at` 30 天窗口 + 日期真实性校验、归一 url + title/company 双键去重）→ **信封报错**（`{status: ok|empty|error, message, jobs}`，HTTP 恒 200；失败 = 无 key / 网络 / 输出无数组，error 只报错不丢缓存且顺手 prune 超窗行）。首页流动卡片 + 详情弹窗一键匹配分析 + 查看原帖；卡片/弹窗显示 `posted_at`（模型看不到日期写 NULL，保留不猜）。**不做匹配打分**：语义匹配难量化、让 AI 打分也不合适，详情弹窗已有 AI 匹配分析兜底
 8. **划词高亮笔记** — 技能库 AI 学习内容划词高亮 + 笔记，localStorage 持久化，复习快速定位要点
 9. **面试题库（刷题 + 考试）** — AI 出题（`mode: "practice"` 按技能范围自定义题量 / `mode: "exam"` 固定 10 单选 + 5 多选 + 3 问答），三种题型（single_choice / multi_choice / essay）；选择题直接比对判分、问答题走 AI 评分 + 评语 + 参考答案。考试模式带 **45 分钟倒计时**（`QuizExam.tsx` 的 `EXAM_DURATION = 45 * 60`）、到时自动交卷；答题记录列表 + 单场次详情回看。技能库详情内可查该技能的关联题目（`GET /api/questions?skill_id=`）。**出题的技能语境只取技能备注**（`quiz.py` 的 `_skill_context`）：出题时把勾选技能的备注拼进 prompt 并在 system 要求先读备注定技术再出题 —— 只传名字时歧义名（如 `harness`）会被 AI 按字面联想成别的技术。**不带 `category`**：它是自由分类、新建表单默认值是「前端」，实测 12 条里 5 条是错误默认值，当判据会把 AI 带偏。**PDF 导出**（`QuizPDF.tsx` + `pdfService.exportQuestionsToPDF`）已覆盖 `REQUIREMENTS_v2.md` §2.7 的全部 5 个场景：刷题页 / 考试页两份考前空白卷、考后含答案卷（结果页 / 答题记录详情，`showAnswers`）、技能复习卷（技能库「AI 生成题目」区）、**JD 复习卷（JD 详情「JD 专属题」区）**。**JD 关联出题**：刷题页「关联 JD（选填）」选中后出题带 `jd_analysis_id`，题目落库后 JD 详情页「JD 专属题」按它筛出来（`/quiz?jd=` 反向入口）。**单元级出题挂节点**（⑥）：请求带 `skill_id + node_ids` → 服务端从图谱取块进 prompt → 每题带 `node_id` 落库（`questions.node_id`，编的 id 清空）= 分数落回图谱的挂点
 10. **模拟面试对话** — 按目标岗位 + JD 上下文开启 AI 面试官，SSE 流式提问与追问，逐题实时评分（X/10）+ 评语，**难度自适应升降级**，结束后生成综合评价；支持语音作答（`VoiceRecorder.tsx`，浏览器 SpeechRecognition）
@@ -44,7 +44,7 @@
 | Word | docx v9 | 简历导出 `.docx`（`core/services/docxService.ts`）。**动态 import，独立 chunk（391KB），只点导出时才拉**，不进主 bundle |
 | 状态管理 | Zustand v5 | 零 DOM 依赖 |
 | 数据库 | SQLite + aiosqlite | 异步，无需额外部署 |
-| 测试 | pytest + httpx + vitest + Playwright | 后端 178 / 前端 106 / E2E 12 |
+| 测试 | pytest + httpx + vitest + Playwright | 后端 179 / 前端 106 / E2E 12 |
 
 ## 架构
 
@@ -542,7 +542,7 @@ require("fontkit").openSync("frontend/public/fonts/NotoSansSC-Regular.woff").has
 
 ## 测试体系
 
-详见 `tests/TEST_PLAN.md`。当前 **296 tests**（后端 178 + 前端 106 + E2E 12 ✅）。
+详见 `tests/TEST_PLAN.md`。当前 **297 tests**（后端 179 + 前端 106 + E2E 12 ✅）。
 
 **覆盖盲区**：见 `问题单.xlsx` 的 COV-x 行（原列在这里的 6 条已迁走，补上后记得改状态）。
 
@@ -607,7 +607,7 @@ curl -s http://localhost:8001/api/resumes | python -c "import json,sys; [print(r
 
 | 模块 | 进度 | 测试 |
 |------|------|------|
-| **后端 API** | 100% | 178/178 ✅ |
+| **后端 API** | 100% | 179/179 ✅ |
 | **前端 core 层** | 100% | 106/106 ✅ |
 | **前端 UI 层** | 100% | — |
 | **E2E 测试** | 部分 | 12/12 ✅（仅覆盖 3/6 导航） |

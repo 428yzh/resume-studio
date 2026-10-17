@@ -155,6 +155,7 @@ tests/
 - TC-JOB-014: 模型输出无 JSON 数组 → JobSearchError（不再静默空列表）
 - TC-JOB-015: 模型真返回 `[]` → 端点 `status=="empty"` + 缓存被替换为空
 - TC-JOB-016: error 路径 prune 超窗缓存（40 天前行 + NULL 但 created_at 很老行被清，新鲜行保留）
+- TC-JOB-017: 海外兜底过滤 —— 纯英文城市名 / 海外城市与国家名（新加坡、东京、美国·旧金山）丢弃；城市为空不猜、保留；`stats.overseas` 计数
 
 ### TC-FEYN 系列（费曼教学 · 数字学生）
 - TC-FEYN-001: clamp_level 上升最多 +1（禁跳级，L5 需先到 L4）

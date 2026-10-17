@@ -31,7 +31,7 @@ def days_ago(n: int) -> str:
 
 
 def ok_stats(**over) -> dict:
-    stats = {"raw": 1, "invalid": 0, "stale": 0, "dup": 0, "unknown": 0, "kept": 1}
+    stats = {"raw": 1, "invalid": 0, "stale": 0, "dup": 0, "unknown": 0, "overseas": 0, "kept": 1}
     stats.update(over)
     return stats
 
@@ -206,7 +206,7 @@ class TestJobs:
         assert [j["title"] for j in jobs] == ["A", "D"]
         assert jobs[0]["posted_at"] == days_ago(5)
         assert jobs[1]["posted_at"] is None
-        assert stats == {"raw": 6, "invalid": 1, "stale": 1, "dup": 2, "unknown": 1, "kept": 2}
+        assert stats == {"raw": 6, "invalid": 1, "stale": 1, "dup": 2, "unknown": 1, "overseas": 0, "kept": 2}
 
     async def test_normalize_url(self):
         """TC-JOB-011: 去重键归一（剥 query/fragment、host 小写、去尾斜杠；path 大小写保留）"""
@@ -214,6 +214,20 @@ class TestJobs:
         assert normalize_url("https://a.com/jobs/") == "https://a.com/jobs"
         assert normalize_url("https://a.com") == "https://a.com"
         assert normalize_url("not a url") == "not a url"
+
+    async def test_filter_drops_overseas(self):
+        """TC-JOB-017: 海外岗位代码层兜底 —— 纯英文城市名 / 海外城市与国家名丢弃；城市未知不猜、保留"""
+        items = [
+            {"title": "国内岗位", "company": "甲", "url": "https://a.com", "city": "杭州"},
+            {"title": "英文城市", "company": "乙", "url": "https://b.com", "city": "Singapore"},
+            {"title": "海外城市", "company": "丙", "url": "https://c.com", "city": "东京"},
+            {"title": "带国家", "company": "丁", "url": "https://d.com", "city": "美国 · 旧金山"},
+            {"title": "城市未知", "company": "戊", "url": "https://e.com"},
+        ]
+        jobs, stats = filter_and_dedupe(items, TODAY)
+
+        assert [j["title"] for j in jobs] == ["国内岗位", "城市未知"]
+        assert stats["overseas"] == 3
 
     async def test_search_pipeline_end_to_end(self, monkeypatch):
         """TC-JOB-012: 端到端管线（mock 网络层）—— 解析 → 日期校验 → 过滤 → 去重 → stats"""
@@ -238,7 +252,7 @@ class TestJobs:
         assert [j["title"] for j in jobs] == ["新岗位", "无日期岗位"]
         assert jobs[0]["posted_at"] == "2026-10-10"
         assert jobs[1]["posted_at"] is None
-        assert stats == {"raw": 4, "invalid": 0, "stale": 1, "dup": 1, "unknown": 1, "kept": 2}
+        assert stats == {"raw": 4, "invalid": 0, "stale": 1, "dup": 1, "unknown": 1, "overseas": 0, "kept": 2}
 
     async def test_search_no_key_raises_without_network(self, monkeypatch):
         """TC-JOB-013: 无 key → JobSearchError，不触网"""
@@ -272,7 +286,7 @@ class TestJobs:
         await db_session.commit()
 
         async def empty(profile):
-            return [], {"raw": 0, "invalid": 0, "stale": 0, "dup": 0, "unknown": 0, "kept": 0}
+            return [], {"raw": 0, "invalid": 0, "stale": 0, "dup": 0, "unknown": 0, "overseas": 0, "kept": 0}
 
         monkeypatch.setattr("app.api.jobs.search_jobs", empty)
 
