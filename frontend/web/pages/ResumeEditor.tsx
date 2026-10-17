@@ -5,7 +5,6 @@ import { resumeToPlainText, sectionHasContent, orderSectionKeys, moveSectionKey,
 import { exportToPDF } from "@core/services/pdfService";
 import { exportResumeToDocx } from "@core/services/docxService";
 import SectionForm from "@web/components/SectionForm";
-import JDMatchTab from "@web/components/JDMatchTab";
 import ConfirmDialog from "@web/components/ConfirmDialog";
 import LoadingDots from "@web/components/LoadingDots";
 import { useEntrance, entrance } from "@web/hooks/useEntrance";
@@ -13,7 +12,7 @@ import { DocIcon } from "@web/components/EmptyIcons";
 import { createDefaultContent } from "@core/models/section";
 import type { Sections } from "@core/models/section";
 
-type TabKey = "edit" | "polish" | "preview" | "jd";
+type TabKey = "edit" | "polish" | "preview";
 
 function Toast({ message, onClose }: { message: string; onClose: () => void }) {
   useEffect(() => {
@@ -350,7 +349,6 @@ export default function ResumeEditor() {
     { key: "edit", label: "编辑" },
     { key: "polish", label: "AI 润色" },
     { key: "preview", label: "预览" },
-    { key: "jd", label: "JD 匹配" },
   ];
 
   // ── Preview sub-renderers ──────────────────────────────────────
@@ -833,16 +831,6 @@ export default function ResumeEditor() {
             <div className="text-center py-12 text-muted text-sm">暂无内容，请先在编辑页填写简历</div>
           )}
         </div>
-      )}
-
-      {/* ── JD Match tab ──────────────────────────────────────────── */}
-      {activeTab === "jd" && (
-        <JDMatchTab
-          resumeId={currentResume?.id || 0}
-          sections={sectionContents}
-          targetPosition={targetPosition}
-          targetCompany={targetCompany}
-        />
       )}
 
       {/* Confirm leave without saving */}
