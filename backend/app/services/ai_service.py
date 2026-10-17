@@ -435,8 +435,8 @@ async def polish_resume(section_title: str, content: str, target_position: str =
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.7,
-            max_tokens=2000,
-            timeout=60,
+            max_tokens=8192,  # 推理模型思考吃 token：2000 被思考耗尽 → 正文 0 字（审计日志可见 completion 恒 2000）
+            timeout=120,
         )
         return response.choices[0].message.content or content
     except (APIConnectionError, APIError) as e:
@@ -470,9 +470,9 @@ async def polish_resume_stream(
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.7,
-            max_tokens=2000,
+            max_tokens=8192,  # 同 polish_resume：2000 会被推理思考吃光，流里只剩 0 字
             stream=True,
-            timeout=60,
+            timeout=120,
         )
 
         async for chunk in stream:

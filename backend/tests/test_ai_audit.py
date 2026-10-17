@@ -92,6 +92,7 @@ async def test_audit_ok_and_hardening(fake_client, audit_capture):
 
     assert result == "润色后的内容"
     kwargs = fake_client.chat.completions.calls[0]
+    assert kwargs["max_tokens"] >= 8192  # 推理模型思考吃 token，2000 会让正文为空（见 ai_audit.log）
     msgs = kwargs["messages"]
     # L1：system 追加防注入声明，user 内容被定界符包裹（spotlighting）
     assert "【安全规则】" in msgs[0]["content"]
@@ -183,6 +184,7 @@ async def test_audit_stream(fake_client, audit_capture):
         chunks.append(json.loads(chunk))
 
     assert chunks[-1]["done"] is True
+    assert fake_client.chat.completions.calls[0]["max_tokens"] >= 8192  # 同 polish_resume：思考吃光预算 → 空流
     record = audit_capture.records[-1]
     assert record["status"] == "ok"
     assert record["feature"] == "polish_resume_stream"
