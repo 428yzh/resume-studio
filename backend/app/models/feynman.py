@@ -8,6 +8,7 @@ class FeynmanTopic(Base):
     __tablename__ = "feynman_topics"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, nullable=True, index=True)
     skill_id = Column(Integer, ForeignKey("skills.id"), nullable=True)  # 关联技能库（可空，允许自由主题）
     name = Column(String(200), nullable=False)  # 主题名
     level = Column(Integer, default=1)  # 当前理解等级 1-5（单调上升）

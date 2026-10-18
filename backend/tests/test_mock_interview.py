@@ -11,6 +11,8 @@ from sqlalchemy import func, select
 from app.models.jd_analysis import JDAnalysis
 from app.models.mock_interview import MockInterviewMessage
 
+from .conftest import TEST_USER_ID
+
 pytestmark = pytest.mark.asyncio
 
 MP = "app.api.mock_interview"
@@ -74,6 +76,7 @@ async def test_start_creates_session_and_saves_opening(client, monkeypatch):
 async def test_start_with_jd_fills_position_and_context(client, db_session, monkeypatch):
     """TC-MI-002: 关联 JD 时补全岗位/公司，并把技术栈拼进 AI 语境"""
     jd = JDAnalysis(
+        user_id=TEST_USER_ID,
         company="某公司",
         position="全栈工程师",
         jd_text="招人",

@@ -4,9 +4,11 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth import get_current_user, owned_or_404
 from app.database.connection import get_db
 from app.models.mock_interview import MockInterview, MockInterviewMessage
 from app.models.jd_analysis import JDAnalysis
+from app.models.user import User
 from app.schemas.mock_interview import (
     StartInterviewRequest,
     AnswerRequest,
@@ -51,35 +53,39 @@ def _msg_to_dict(m: MockInterviewMessage) -> dict:
 # ─── Start ────────────────────────────────────────────────
 
 @router.post("/start", response_model=InterviewSessionResponse, status_code=201)
-async def start_interview(data: StartInterviewRequest, db: AsyncSession = Depends(get_db)):
+async def start_interview(
+    data: StartInterviewRequest, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """创建模拟面试，AI 生成开场白和第一个问题"""
     position = data.position
     company = data.company
     jd_context = ""
 
-    # 如果关联 JD 分析，提取信息
+    # 如果关联 JD 分析，提取信息（只认本人的记录）
     if data.jd_analysis_id:
-        jd_result = await db.execute(select(JDAnalysis).where(JDAnalysis.id == data.jd_analysis_id))
-        jd_record = jd_result.scalar_one_or_none()
-        if jd_record:
-            if not position:
-                position = jd_record.position
-            if not company:
-                company = jd_record.company
-            tech_stack = json.loads(jd_record.tech_stack) if isinstance(jd_record.tech_stack, str) else jd_record.tech_stack
-            analysis = json.loads(jd_record.analysis_result) if isinstance(jd_record.analysis_result, str) else jd_record.analysis_result
-            jd_parts = []
-            if isinstance(tech_stack, list):
-                jd_parts.append("技术要求：" + "、".join(t.get("name", "") for t in tech_stack[:10]))
-            if isinstance(analysis, dict):
-                if analysis.get("key_requirements"):
-                    jd_parts.append("核心要求：" + "；".join(analysis["key_requirements"][:3]))
-                if analysis.get("role_summary"):
-                    jd_parts.append("职位概述：" + analysis["role_summary"][:200])
-            jd_context = "\n".join(jd_parts)
+        jd_record = await owned_or_404(
+            db, JDAnalysis, data.jd_analysis_id, user.id, "JD 分析不存在"
+        )
+        if not position:
+            position = jd_record.position
+        if not company:
+            company = jd_record.company
+        tech_stack = json.loads(jd_record.tech_stack) if isinstance(jd_record.tech_stack, str) else jd_record.tech_stack
+        analysis = json.loads(jd_record.analysis_result) if isinstance(jd_record.analysis_result, str) else jd_record.analysis_result
+        jd_parts = []
+        if isinstance(tech_stack, list):
+            jd_parts.append("技术要求：" + "、".join(t.get("name", "") for t in tech_stack[:10]))
+        if isinstance(analysis, dict):
+            if analysis.get("key_requirements"):
+                jd_parts.append("核心要求：" + "；".join(analysis["key_requirements"][:3]))
+            if analysis.get("role_summary"):
+                jd_parts.append("职位概述：" + analysis["role_summary"][:200])
+        jd_context = "\n".join(jd_parts)
 
     # 创建会话
     session = MockInterview(
+        user_id=user.id,
         jd_analysis_id=data.jd_analysis_id,
         position=position,
         company=company,
@@ -128,13 +134,12 @@ async def start_interview(data: StartInterviewRequest, db: AsyncSession = Depend
 # ─── Answer (SSE) ────────────────────────────────────────
 
 @router.post("/{interview_id}/answer")
-async def answer_question(interview_id: int, data: AnswerRequest, db: AsyncSession = Depends(get_db)):
+async def answer_question(
+    interview_id: int, data: AnswerRequest, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """提交回答，流式返回 AI 面试官反馈"""
-    # 校验会话
-    result = await db.execute(select(MockInterview).where(MockInterview.id == interview_id))
-    session = result.scalar_one_or_none()
-    if not session:
-        raise HTTPException(status_code=404, detail="面试不存在")
+    session = await owned_or_404(db, MockInterview, interview_id, user.id, "面试不存在")
     if session.status == "completed":
         raise HTTPException(status_code=400, detail="该面试已结束")
     if not data.content.strip():
@@ -254,9 +259,12 @@ async def answer_question(interview_id: int, data: AnswerRequest, db: AsyncSessi
 async def list_interviews(
     status: str | None = Query(None, description="Filter by status"),
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     """面试历史列表"""
-    query = select(MockInterview).order_by(MockInterview.started_at.desc())
+    query = select(MockInterview).where(
+        MockInterview.user_id == user.id
+    ).order_by(MockInterview.started_at.desc())
     if status:
         query = query.where(MockInterview.status == status)
     result = await db.execute(query)
@@ -290,12 +298,12 @@ async def list_interviews(
 # ─── Session Detail ──────────────────────────────────────
 
 @router.get("/{interview_id}", response_model=InterviewSessionResponse)
-async def get_interview(interview_id: int, db: AsyncSession = Depends(get_db)):
+async def get_interview(
+    interview_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """获取面试详情（含完整对话记录）"""
-    result = await db.execute(select(MockInterview).where(MockInterview.id == interview_id))
-    session = result.scalar_one_or_none()
-    if not session:
-        raise HTTPException(status_code=404, detail="面试不存在")
+    session = await owned_or_404(db, MockInterview, interview_id, user.id, "面试不存在")
 
     msg_result = await db.execute(
         select(MockInterviewMessage)
@@ -314,12 +322,12 @@ async def get_interview(interview_id: int, db: AsyncSession = Depends(get_db)):
 
 
 @router.delete("/{interview_id}")
-async def delete_interview(interview_id: int, db: AsyncSession = Depends(get_db)):
+async def delete_interview(
+    interview_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """删除面试记录（级联删除消息）"""
-    result = await db.execute(select(MockInterview).where(MockInterview.id == interview_id))
-    session = result.scalar_one_or_none()
-    if not session:
-        raise HTTPException(status_code=404, detail="面试不存在")
+    session = await owned_or_404(db, MockInterview, interview_id, user.id, "面试不存在")
     await db.delete(session)
     await db.commit()
     return {"ok": True}
@@ -328,12 +336,12 @@ async def delete_interview(interview_id: int, db: AsyncSession = Depends(get_db)
 # ─── End Interview ───────────────────────────────────────
 
 @router.post("/{interview_id}/end", response_model=InterviewSessionResponse)
-async def end_interview(interview_id: int, db: AsyncSession = Depends(get_db)):
+async def end_interview(
+    interview_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """结束面试，生成综合评价"""
-    result = await db.execute(select(MockInterview).where(MockInterview.id == interview_id))
-    session = result.scalar_one_or_none()
-    if not session:
-        raise HTTPException(status_code=404, detail="面试不存在")
+    session = await owned_or_404(db, MockInterview, interview_id, user.id, "面试不存在")
     if session.status == "completed":
         raise HTTPException(status_code=400, detail="该面试已结束")
 

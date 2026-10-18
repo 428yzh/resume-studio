@@ -3,13 +3,15 @@ import json
 import logging
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select, delete
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth import get_current_user, owned_or_404
 from app.database.connection import get_db
 from app.models.quiz import Question, QuizSession, QuizAnswer
 from app.models.skill import Skill
 from app.models.jd_analysis import JDAnalysis
+from app.models.user import User
 from app.schemas.quiz import (
     QuestionResponse, GenerateQuestionsRequest,
     CreateSessionRequest, SubmitAnswersRequest,
@@ -116,7 +118,10 @@ def _answer_to_dict(a: QuizAnswer) -> dict:
 # ─── Question Generation ──────────────────────────────────
 
 @router.post("/questions/generate", response_model=list[QuestionResponse])
-async def generate_questions(data: GenerateQuestionsRequest, db: AsyncSession = Depends(get_db)):
+async def generate_questions(
+    data: GenerateQuestionsRequest, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """AI 生成题目（刷题模式）"""
     if data.mode == "exam":
         counts = {"single_choice": 10, "multi_choice": 5, "essay": 3}
@@ -127,19 +132,21 @@ async def generate_questions(data: GenerateQuestionsRequest, db: AsyncSession = 
     block: list = []
     skill_ids = data.skill_ids or ([data.skill_id] if data.skill_id else [])
     if data.skill_id and data.node_ids:
-        skill = (await db.execute(select(Skill).where(Skill.id == data.skill_id))).scalar_one_or_none()
-        # 没生成图谱 / 技能不存在 → 块为空照常出题，只是不挂节点（老前端、手输 URL 不能炸）
+        skill = (await db.execute(select(Skill).where(
+            Skill.id == data.skill_id, Skill.user_id == user.id
+        ))).scalar_one_or_none()
+        # 没生成图谱 / 技能不存在 / 不属于本人 → 块为空照常出题，只是不挂节点
         if skill and skill.knowledge_graph:
             try:
                 block = _find_nodes(json.loads(skill.knowledge_graph)["nodes"], set(data.node_ids))
             except Exception as e:
                 logger.warning(f"出题取图谱块失败，按无块降级: {e}")
 
-    # Get skill context if skill_ids are provided
+    # Get skill context if skill_ids are provided（只认本人的技能，别人的 id 按未知技能降级）
     skill_names = []
     if skill_ids:
         skill_result = await db.execute(
-            select(Skill).where(Skill.id.in_(skill_ids))
+            select(Skill).where(Skill.id.in_(skill_ids), Skill.user_id == user.id)
         )
         skill_names = [_skill_context(s) for s in skill_result.scalars().all()]
         if not skill_names:
@@ -147,12 +154,11 @@ async def generate_questions(data: GenerateQuestionsRequest, db: AsyncSession = 
 
     # JD 语境：查出来拼成文本再进 prompt（只传 ID 等于没传，AI 看不到内容）
     jd_context = ""
+    jd_id = None
     if data.jd_analysis_id:
-        jd = (await db.execute(
-            select(JDAnalysis).where(JDAnalysis.id == data.jd_analysis_id)
-        )).scalar_one_or_none()
-        if jd:
-            jd_context = _jd_context(jd)
+        jd = await owned_or_404(db, JDAnalysis, data.jd_analysis_id, user.id, "JD 分析不存在")
+        jd_context = _jd_context(jd)
+        jd_id = jd.id
 
     # Call AI to generate questions
     questions_data = await generate_quiz_questions(
@@ -172,13 +178,14 @@ async def generate_questions(data: GenerateQuestionsRequest, db: AsyncSession = 
         if node_id not in valid_ids:
             node_id = ""
         question = Question(
+            user_id=user.id,
             type=qd["type"],
             question_text=qd["question_text"],
             options=json.dumps(qd.get("options", []), ensure_ascii=False),
             correct_answer=qd.get("correct_answer", ""),
             skill_ids=json.dumps(skill_ids, ensure_ascii=False),
             node_id=node_id,
-            jd_analysis_id=data.jd_analysis_id,
+            jd_analysis_id=jd_id,
         )
         db.add(question)
         created.append(question)
@@ -197,8 +204,9 @@ async def list_questions(
     jd_analysis_id: int | None = None,
     qtype: str | None = None,
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
-    query = select(Question).order_by(Question.created_at.desc())
+    query = select(Question).where(Question.user_id == user.id).order_by(Question.created_at.desc())
     if jd_analysis_id:
         query = query.where(Question.jd_analysis_id == jd_analysis_id)
     if qtype:
@@ -212,19 +220,21 @@ async def list_questions(
 
 
 @router.get("/questions/{question_id}", response_model=QuestionResponse)
-async def get_question(question_id: int, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Question).where(Question.id == question_id))
-    q = result.scalar_one_or_none()
-    if not q:
-        raise HTTPException(status_code=404, detail="题目不存在")
+async def get_question(
+    question_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    q = await owned_or_404(db, Question, question_id, user.id, "题目不存在")
     return _question_to_dict(q)
 
 
 @router.delete("/questions/{question_id}", status_code=204)
-async def delete_question(question_id: int, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(delete(Question).where(Question.id == question_id))
-    if result.rowcount == 0:
-        raise HTTPException(status_code=404, detail="题目不存在")
+async def delete_question(
+    question_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    q = await owned_or_404(db, Question, question_id, user.id, "题目不存在")
+    await db.delete(q)
     await db.commit()
 
 
@@ -287,15 +297,16 @@ def _clean_assessment_questions(raw, counts: dict, unit_id: str) -> list[dict]:
 
 
 @router.post("/quiz/assessment", response_model=AssessmentStartResponse, status_code=201)
-async def start_assessment(data: AssessmentStartRequest, db: AsyncSession = Depends(get_db)):
+async def start_assessment(
+    data: AssessmentStartRequest, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """技能初测：按图谱顶层单元逐块出题，建一个 assessment 场次。
 
     分数落在单元层：每题 node_id 都是顶层单元 id，结果页只统计本场作答。
     没图谱 409 —— 不在这里生成/重生成图谱（A5：节点 id 是分数与笔记的锚）。
     """
-    skill = (await db.execute(select(Skill).where(Skill.id == data.skill_id))).scalar_one_or_none()
-    if not skill:
-        raise HTTPException(status_code=404, detail="技能不存在")
+    skill = await owned_or_404(db, Skill, data.skill_id, user.id, "技能不存在")
     if not skill.knowledge_graph:
         raise HTTPException(status_code=409, detail="请先生成知识图谱，初测按图谱顶层单元出题")
 
@@ -332,6 +343,7 @@ async def start_assessment(data: AssessmentStartRequest, db: AsyncSession = Depe
 
     questions = [
         Question(
+            user_id=user.id,
             type=p["type"],
             question_text=p["question_text"],
             options=json.dumps(p["options"], ensure_ascii=False),
@@ -345,6 +357,7 @@ async def start_assessment(data: AssessmentStartRequest, db: AsyncSession = Depe
     await db.flush()
 
     session = QuizSession(
+        user_id=user.id,
         mode="assessment",
         question_ids=json.dumps([q.id for q in questions], ensure_ascii=False),
         total_questions=len(questions),
@@ -355,7 +368,9 @@ async def start_assessment(data: AssessmentStartRequest, db: AsyncSession = Depe
     return {"session_id": session.id, "skill_id": skill.id, "total_questions": session.total_questions}
 
 
-async def _assessment_unit_meta(db: AsyncSession, questions: list[dict], answers: list[dict]) -> dict:
+async def _assessment_unit_meta(
+    db: AsyncSession, questions: list[dict], answers: list[dict], user_id: int,
+) -> dict:
     """初测详情的单元分。只用本场作答（不碰 _node_evidence），未答=null。
 
     与工作台口径不同：工作台累计全部历史证据，且子节点证据会覆盖顶层证据。
@@ -363,7 +378,9 @@ async def _assessment_unit_meta(db: AsyncSession, questions: list[dict], answers
     skill_id = next((q["skill_ids"][0] for q in questions if q.get("skill_ids")), None)
     if not skill_id:
         return {"skill_id": None, "skill_name": None, "unit_scores": None}
-    skill = (await db.execute(select(Skill).where(Skill.id == skill_id))).scalar_one_or_none()
+    skill = (await db.execute(
+        select(Skill).where(Skill.id == skill_id, Skill.user_id == user_id)
+    )).scalar_one_or_none()
     if not skill:
         return {"skill_id": None, "skill_name": None, "unit_scores": None}
     base = {"skill_id": skill.id, "skill_name": skill.name}
@@ -402,8 +419,22 @@ async def _assessment_unit_meta(db: AsyncSession, questions: list[dict], answers
 # ─── Quiz Sessions ────────────────────────────────────────
 
 @router.post("/quiz/sessions", response_model=QuizSessionResponse, status_code=201)
-async def create_session(data: CreateSessionRequest, db: AsyncSession = Depends(get_db)):
+async def create_session(
+    data: CreateSessionRequest, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    # 只收本人的题目：别人的 question_id 混进场次，交卷时会替他判分
+    if data.question_ids:
+        owned = set((await db.execute(
+            select(Question.id).where(
+                Question.id.in_(data.question_ids), Question.user_id == user.id
+            )
+        )).scalars().all())
+        if any(qid not in owned for qid in data.question_ids):
+            raise HTTPException(status_code=404, detail="题目不存在")
+
     session = QuizSession(
+        user_id=user.id,
         mode=data.mode,
         question_ids=json.dumps(data.question_ids, ensure_ascii=False),
         total_questions=len(data.question_ids),
@@ -419,8 +450,11 @@ async def list_sessions(
     mode: str | None = None,
     status: str | None = None,
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
-    query = select(QuizSession).order_by(QuizSession.started_at.desc())
+    query = select(QuizSession).where(QuizSession.user_id == user.id).order_by(
+        QuizSession.started_at.desc()
+    )
     if mode:
         query = query.where(QuizSession.mode == mode)
     if status:
@@ -431,11 +465,11 @@ async def list_sessions(
 
 
 @router.get("/quiz/sessions/{session_id}", response_model=QuizSessionDetailResponse)
-async def get_session(session_id: int, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(QuizSession).where(QuizSession.id == session_id))
-    session = result.scalar_one_or_none()
-    if not session:
-        raise HTTPException(status_code=404, detail="场次不存在")
+async def get_session(
+    session_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    session = await owned_or_404(db, QuizSession, session_id, user.id, "场次不存在")
 
     session_dict = _session_to_dict(session)
     question_ids = session_dict["question_ids"]
@@ -456,15 +490,17 @@ async def get_session(session_id: int, db: AsyncSession = Depends(get_db)):
 
     detail = {**session_dict, "questions": questions, "answers": answers}
     if session.mode == "assessment":
-        detail.update(await _assessment_unit_meta(db, questions, answers))
+        detail.update(await _assessment_unit_meta(db, questions, answers, user.id))
     return detail
 
 
 @router.delete("/quiz/sessions/{session_id}", status_code=204)
-async def delete_session(session_id: int, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(delete(QuizSession).where(QuizSession.id == session_id))
-    if result.rowcount == 0:
-        raise HTTPException(status_code=404, detail="场次不存在")
+async def delete_session(
+    session_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    session = await owned_or_404(db, QuizSession, session_id, user.id, "场次不存在")
+    await db.delete(session)
     await db.commit()
 
 
@@ -473,12 +509,10 @@ async def submit_session(
     session_id: int,
     data: SubmitAnswersRequest,
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     """交卷：批量提交答案 + AI 判卷"""
-    result = await db.execute(select(QuizSession).where(QuizSession.id == session_id))
-    session = result.scalar_one_or_none()
-    if not session:
-        raise HTTPException(status_code=404, detail="场次不存在")
+    session = await owned_or_404(db, QuizSession, session_id, user.id, "场次不存在")
     if session.status == "completed":
         raise HTTPException(status_code=400, detail="该场次已交卷")
 

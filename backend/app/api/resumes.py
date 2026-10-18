@@ -1,12 +1,14 @@
 import json
 from io import BytesIO
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
-from sqlalchemy import select, delete
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from pypdf import PdfReader
 
+from app.auth import get_current_user, owned_or_404
 from app.database.connection import get_db
 from app.models.resume import Resume
+from app.models.user import User
 from app.schemas.resume import ResumeCreate, ResumeUpdate, ResumeResponse
 from app.services.ai_service import parse_resume_from_text
 
@@ -27,8 +29,12 @@ def _resume_to_response(r: Resume) -> dict:
 
 
 @router.post("", response_model=ResumeResponse, status_code=201)
-async def create_resume(data: ResumeCreate, db: AsyncSession = Depends(get_db)):
+async def create_resume(
+    data: ResumeCreate, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     resume = Resume(
+        user_id=user.id,
         title=data.title,
         template_id=data.template_id,
         sections=json.dumps(data.sections, ensure_ascii=False),
@@ -42,7 +48,10 @@ async def create_resume(data: ResumeCreate, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/import-pdf", response_model=ResumeResponse, status_code=201)
-async def import_resume_from_pdf(file: UploadFile = File(...), db: AsyncSession = Depends(get_db)):
+async def import_resume_from_pdf(
+    file: UploadFile = File(...), db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """上传 PDF 简历并自动解析为结构化数据"""
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="仅支持 PDF 文件")
@@ -73,6 +82,7 @@ async def import_resume_from_pdf(file: UploadFile = File(...), db: AsyncSession 
                     item["id"] = f"imported_{i + 1}"
 
     resume = Resume(
+        user_id=user.id,
         title=title or "导入的简历",
         template_id=1,
         sections=json.dumps(sections, ensure_ascii=False),
@@ -86,26 +96,29 @@ async def import_resume_from_pdf(file: UploadFile = File(...), db: AsyncSession 
 
 
 @router.get("", response_model=list[ResumeResponse])
-async def list_resumes(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Resume).order_by(Resume.updated_at.desc()))
+async def list_resumes(
+    db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        select(Resume).where(Resume.user_id == user.id).order_by(Resume.updated_at.desc())
+    )
     return [_resume_to_response(r) for r in result.scalars().all()]
 
 
 @router.get("/{resume_id}", response_model=ResumeResponse)
-async def get_resume(resume_id: int, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Resume).where(Resume.id == resume_id))
-    resume = result.scalar_one_or_none()
-    if not resume:
-        raise HTTPException(status_code=404, detail="简历不存在")
-    return _resume_to_response(resume)
+async def get_resume(
+    resume_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    return _resume_to_response(await owned_or_404(db, Resume, resume_id, user.id, "简历不存在"))
 
 
 @router.put("/{resume_id}", response_model=ResumeResponse)
-async def update_resume(resume_id: int, data: ResumeUpdate, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Resume).where(Resume.id == resume_id))
-    resume = result.scalar_one_or_none()
-    if not resume:
-        raise HTTPException(status_code=404, detail="简历不存在")
+async def update_resume(
+    resume_id: int, data: ResumeUpdate, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    resume = await owned_or_404(db, Resume, resume_id, user.id, "简历不存在")
 
     update_data = data.model_dump(exclude_unset=True)
     if "sections" in update_data:
@@ -120,8 +133,10 @@ async def update_resume(resume_id: int, data: ResumeUpdate, db: AsyncSession = D
 
 
 @router.delete("/{resume_id}", status_code=204)
-async def delete_resume(resume_id: int, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(delete(Resume).where(Resume.id == resume_id))
-    if result.rowcount == 0:
-        raise HTTPException(status_code=404, detail="简历不存在")
+async def delete_resume(
+    resume_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    resume = await owned_or_404(db, Resume, resume_id, user.id, "简历不存在")
+    await db.delete(resume)
     await db.commit()

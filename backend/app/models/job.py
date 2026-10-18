@@ -6,6 +6,7 @@ class Job(Base):
     __tablename__ = "jobs"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, nullable=True, index=True)
     title = Column(String(200), nullable=False)
     company = Column(String(200), default="")
     city = Column(String(100), default="")

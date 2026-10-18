@@ -23,6 +23,8 @@ from app.services.job_service import (
     search_jobs,
 )
 
+from .conftest import TEST_USER_ID
+
 TODAY = date(2026, 10, 15)  # 纯函数测试固定「今天」，断言才有确定性
 
 
@@ -46,7 +48,7 @@ class TestJobs:
 
     async def test_refresh_error_envelope_keeps_old(self, client, db_session, monkeypatch):
         """TC-JOB-002: 搜索失败 → error 信封 + 旧缓存保留（不再静默装成功）"""
-        db_session.add(Job(title="旧岗位", company="旧公司", url="https://old.com"))
+        db_session.add(Job(user_id=TEST_USER_ID, title="旧岗位", company="旧公司", url="https://old.com"))
         await db_session.commit()
 
         async def fail(profile):
@@ -67,7 +69,7 @@ class TestJobs:
 
     async def test_refresh_replaces_old(self, client, db_session, monkeypatch):
         """TC-JOB-003: 搜索成功 → ok 信封 + 替换旧数据（含 posted_at 落库）"""
-        db_session.add(Job(title="旧岗位", company="旧公司", url="https://old.com"))
+        db_session.add(Job(user_id=TEST_USER_ID, title="旧岗位", company="旧公司", url="https://old.com"))
         await db_session.commit()
 
         async def fake(profile):
@@ -103,7 +105,7 @@ class TestJobs:
 
     async def test_list_returns_saved(self, client, db_session):
         """TC-JOB-004: GET /api/jobs 返回已缓存岗位（posted_at 可为 null = 日期未知）"""
-        db_session.add(Job(title="缓存岗位", company="字节", city="北京", url="https://bytedance.com/job"))
+        db_session.add(Job(user_id=TEST_USER_ID, title="缓存岗位", company="字节", city="北京", url="https://bytedance.com/job"))
         await db_session.commit()
 
         resp = await client.get("/api/jobs")
@@ -282,7 +284,7 @@ class TestJobs:
 
     async def test_refresh_empty_wipes_cache(self, client, db_session, monkeypatch):
         """TC-JOB-015: 模型确实没找到（[]）→ empty 信封 + 缓存清空（不用旧数据冒充新结果）"""
-        db_session.add(Job(title="旧岗位", company="旧公司", url="https://old.com"))
+        db_session.add(Job(user_id=TEST_USER_ID, title="旧岗位", company="旧公司", url="https://old.com"))
         await db_session.commit()
 
         async def empty(profile):
@@ -303,15 +305,15 @@ class TestJobs:
         """TC-JOB-016: error 路径 prune —— 超窗行 / 日期未知但缓存很老的行清掉，新鲜的留下"""
         today = date.today()
         db_session.add(Job(
-            title="超窗岗位", url="https://a.com/1",
+            user_id=TEST_USER_ID, title="超窗岗位", url="https://a.com/1",
             posted_at=(today - timedelta(days=SEARCH_WINDOW_DAYS + 10)).isoformat(),
         ))
         db_session.add(Job(
-            title="日期未知但缓存很老", url="https://b.com/2",
+            user_id=TEST_USER_ID, title="日期未知但缓存很老", url="https://b.com/2",
             created_at=datetime.now() - timedelta(days=SEARCH_WINDOW_DAYS + 10),
         ))
         db_session.add(Job(
-            title="新鲜岗位", url="https://c.com/3",
+            user_id=TEST_USER_ID, title="新鲜岗位", url="https://c.com/3",
             posted_at=(today - timedelta(days=3)).isoformat(),
         ))
         await db_session.commit()

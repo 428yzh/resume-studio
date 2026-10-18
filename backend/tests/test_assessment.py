@@ -10,6 +10,8 @@ import pytest
 from app.api.quiz import _alloc_assessment
 from app.models.quiz import Question
 
+from .conftest import TEST_USER_ID
+
 pytestmark = pytest.mark.asyncio
 
 # 4 个顶层单元，其中两个带子节点（验证 node_id 仍落在顶层）
@@ -154,6 +156,7 @@ async def test_assessment_isolated_from_history(client, db_session, monkeypatch)
 
     # 旧刷题证据：子节点 1.1 答错
     old = Question(
+        user_id=TEST_USER_ID,
         type="single_choice", question_text="旧题", options=json.dumps(OPTS),
         correct_answer="A", skill_ids=json.dumps([skill_id]), node_id="1.1",
     )

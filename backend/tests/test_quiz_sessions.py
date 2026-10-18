@@ -10,11 +10,14 @@ from sqlalchemy import func, select
 
 from app.models.quiz import Question, QuizAnswer
 
+from .conftest import TEST_USER_ID
+
 pytestmark = pytest.mark.asyncio
 
 
 async def _seed_question(db_session, text="TC-SESSION 题目", answer="A"):
     q = Question(
+        user_id=TEST_USER_ID,
         type="single_choice",
         question_text=text,
         options=json.dumps([{"key": "A", "text": "对"}, {"key": "B", "text": "错"}]),

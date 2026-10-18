@@ -6,6 +6,7 @@ class Question(Base):
     __tablename__ = "questions"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, nullable=True, index=True)
     type = Column(String(20), nullable=False)  # single_choice / multi_choice / essay
     question_text = Column(Text, nullable=False)
     options = Column(Text, default="[]")  # JSON: [{"key": "A", "text": "..."}]
@@ -30,7 +31,8 @@ class QuizSession(Base):
     __tablename__ = "quiz_sessions"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    mode = Column(String(20), nullable=False)  # practice / exam
+    user_id = Column(Integer, nullable=True, index=True)
+    mode = Column(String(20), nullable=False)  # practice / exam / assessment
     question_ids = Column(Text, nullable=False)  # JSON: [1, 5, 8]
     status = Column(String(20), default="in_progress")  # in_progress / completed
     score = Column(Integer, default=0)

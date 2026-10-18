@@ -6,6 +6,7 @@ class Skill(Base):
     __tablename__ = "skills"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, nullable=True, index=True)
     name = Column(String(100), nullable=False)
     category = Column(String(100), default="")  # 前端/后端/数据库/工具/其他
     # 0-100 自评；NULL = 用户尚未表态（「未验证」），不要用 0 冒充

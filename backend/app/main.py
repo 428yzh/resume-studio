@@ -1,11 +1,16 @@
 from contextlib import asynccontextmanager
 import logging
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+from urllib.parse import urlsplit
 
+from fastapi import Depends, FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.auth import get_current_user
 from app.config import settings
 from app.database.connection import init_db
 from app.seed import seed_templates, migrate_template_section_keys
+from app.api.auth import router as auth_router
 from app.api.health import router as health_router
 from app.api.resumes import router as resume_router
 from app.api.templates import router as template_router
@@ -43,16 +48,33 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.middleware("http")
+async def csrf_origin_guard(request: Request, call_next):
+    """Cookie 鉴权的 CSRF 兜底：带 Origin 的写请求必须同源或命中白名单。
+
+    无 Origin 的请求（curl / 测试 / 老客户端）放行 —— SameSite=Lax 挡住跨站表单提交。
+    """
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        origin = request.headers.get("origin")
+        if origin:
+            allowed = {
+                o.strip().rstrip("/")
+                for o in settings.cors_origins.split(",") if o.strip()
+            }
+            host = request.headers.get("host", "")
+            if urlsplit(origin).netloc != host and origin.rstrip("/") not in allowed:
+                return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
+    return await call_next(request)
+
+
 app.include_router(health_router)
-app.include_router(resume_router)
-app.include_router(template_router)
-app.include_router(jd_router)
-app.include_router(skill_router)
-app.include_router(ai_router)
-app.include_router(jobs_router)
-app.include_router(quiz_router)
-app.include_router(mock_interview_router)
-app.include_router(feynman_router)
+app.include_router(auth_router)
+# 其余业务路由统一要求登录；需要归属对象的 handler 再单独 Depends(get_current_user)
+for _router in (
+    resume_router, template_router, jd_router, skill_router, ai_router,
+    jobs_router, quiz_router, mock_interview_router, feynman_router,
+):
+    app.include_router(_router, dependencies=[Depends(get_current_user)])
 
 
 if __name__ == "__main__":

@@ -11,6 +11,12 @@ class Settings(BaseSettings):
     deepseek_model: str = "deepseek-v4-flash"
     cors_origins: str = "http://localhost:5173,http://localhost:5174"
     max_upload_size_mb: int = 10
+    # 邀请码注册：逗号分隔；空 = 注册关闭。公网部署时设好并私下发给用户
+    invite_codes: str = ""
+    # HTTPS 部署时打开（本地 http 必须 false，否则浏览器不种 Cookie）
+    session_cookie_secure: bool = False
+    # BOSS 扩展共享密钥；空 = 扩展的两个端点不可用（扩展发不了 HttpOnly Cookie）
+    extension_token: str = ""
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
 

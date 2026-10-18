@@ -3,10 +3,11 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.auth import get_current_user, owned_or_404
 from app.database.connection import get_db
 from app.models.skill import Skill
+from app.models.user import User
 from app.services.ai_service import polish_resume, polish_resume_stream, generate_skill_questions, explain_topic, generate_cornell_prompts, _find_nodes, _render_graph_for_prompt
 
 logger = logging.getLogger(__name__)
@@ -77,14 +78,16 @@ async def stream_polish(data: PolishRequest):
 
 
 @router.post("/explain-topic")
-async def explain_topic_endpoint(data: ExplainTopicRequest, db: AsyncSession = Depends(get_db)):
+async def explain_topic_endpoint(
+    data: ExplainTopicRequest, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     try:
         # 学习者背景：技能熟练度 + 生成学习计划时填的现状理解，供模拟用户以「当前掌握度」身份评审
         learner_background = ""
         graph_block = ""
         if data.skill_id:
-            result = await db.execute(select(Skill).where(Skill.id == data.skill_id))
-            skill = result.scalar_one_or_none()
+            skill = await owned_or_404(db, Skill, data.skill_id, user.id)
             if skill:
                 # proficiency 为 NULL = 用户没自评过，不编一个数字冒充
                 parts = [] if skill.proficiency is None else [f"技能熟练度 {skill.proficiency}/100"]
@@ -116,6 +119,8 @@ async def explain_topic_endpoint(data: ExplainTopicRequest, db: AsyncSession = D
         )
         # explain_topic 已返回 {explanation, topic_keywords}（单元概述带知识点关键词，深入讲解为空数组）
         return result
+    except HTTPException:
+        raise  # 归属校验的 404 不能被下面的兜底吞成 500
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

@@ -7,8 +7,10 @@ from pydantic import BaseModel
 from sqlalchemy import select, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth import get_current_user, owned_or_404
 from app.database.connection import get_db
 from app.models.skill import Skill, LearningResource, InterviewQuestion, SkillNote
+from app.models.user import User
 from app.schemas.skill import (
     SkillCreate, SkillUpdate, SkillResponse,
     SkillBulkRequest, SkillBulkResponse,
@@ -32,14 +34,18 @@ def normalize_skill_name(name: str) -> str:
 
 
 @router.post("", response_model=SkillResponse, status_code=201)
-async def create_skill(data: SkillCreate, db: AsyncSession = Depends(get_db)):
-    # 技能不允许重复：手建、JD 导入、批量导入都走这个端点，在这里拦一次就全覆盖
-    result = await db.execute(select(Skill.name))
+async def create_skill(
+    data: SkillCreate, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    # 技能不允许重复：手建、JD 导入、批量导入都走这个端点，在这里拦一次就全覆盖。
+    # 查重只在本人的技能里做 —— 两个用户可以各自有「React」。
+    result = await db.execute(select(Skill.name).where(Skill.user_id == user.id))
     existing = {normalize_skill_name(n) for (n,) in result.all()}
     if normalize_skill_name(data.name) in existing:
         raise HTTPException(status_code=409, detail=f"技能库里已有「{data.name}」，不能重复添加")
 
-    skill = Skill(**data.model_dump())
+    skill = Skill(user_id=user.id, **data.model_dump())
     db.add(skill)
     await db.commit()
     await db.refresh(skill)
@@ -47,12 +53,18 @@ async def create_skill(data: SkillCreate, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/bulk", response_model=SkillBulkResponse)
-async def bulk_import_skills(data: SkillBulkRequest, db: AsyncSession = Depends(get_db)):
+async def bulk_import_skills(
+    data: SkillBulkRequest, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """JD 技术栈一键导入。已有的跳过而不是 409 —— 批量场景让整批失败太钝。
 
     同一套查重规则（normalize_skill_name），批内也去重：勾了「React / react」只建一条。
     """
-    existing = {normalize_skill_name(n) for (n,) in (await db.execute(select(Skill.name))).all()}
+    existing = {
+        normalize_skill_name(n) for (n,) in
+        (await db.execute(select(Skill.name).where(Skill.user_id == user.id))).all()
+    }
     created: list[str] = []
     skipped: list[str] = []
     for item in data.items:
@@ -61,7 +73,7 @@ async def bulk_import_skills(data: SkillBulkRequest, db: AsyncSession = Depends(
             skipped.append(item.name)
             continue
         existing.add(key)
-        db.add(Skill(**item.model_dump()))
+        db.add(Skill(user_id=user.id, **item.model_dump()))
         created.append(item.name)
     if created:
         await db.commit()
@@ -69,42 +81,51 @@ async def bulk_import_skills(data: SkillBulkRequest, db: AsyncSession = Depends(
 
 
 @router.get("", response_model=list[SkillResponse])
-async def list_skills(category: str = "", db: AsyncSession = Depends(get_db)):
-    query = select(Skill).order_by(Skill.created_at.desc())
+async def list_skills(
+    category: str = "", db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    query = select(Skill).where(Skill.user_id == user.id).order_by(Skill.created_at.desc())
     if category:
         query = query.where(Skill.category == category)
     result = await db.execute(query)
     skills = result.scalars().all()
     # 卡片正面要覆盖率（设计 4.1），展开才 GET /graph 来不及 —— 列表时现算附上。
     # ponytail: 每行一次答题记录扫描；单用户几十个技能的量级够用，真慢了再批量取证据
-    return [await _resp_with_summary(s, db) for s in skills]
+    return [await _resp_with_summary(s, db, user.id) for s in skills]
 
 
 @router.put("/{skill_id}", response_model=SkillResponse)
-async def update_skill(skill_id: int, data: SkillUpdate, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Skill).where(Skill.id == skill_id))
-    skill = result.scalar_one_or_none()
-    if not skill:
-        raise HTTPException(status_code=404, detail="技能不存在")
+async def update_skill(
+    skill_id: int, data: SkillUpdate, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    skill = await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
 
     for key, value in data.model_dump(exclude_unset=True).items():
         setattr(skill, key, value)
 
     await db.commit()
     await db.refresh(skill)
-    return await _resp_with_summary(skill, db)
+    return await _resp_with_summary(skill, db, user.id)
 
 
 @router.delete("/{skill_id}", status_code=204)
-async def delete_skill(skill_id: int, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(delete(Skill).where(Skill.id == skill_id))
-    if result.rowcount == 0:
-        raise HTTPException(status_code=404, detail="技能不存在")
+async def delete_skill(
+    skill_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    skill = await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
+    await db.delete(skill)
     await db.commit()
 
 
 @router.get("/{skill_id}/resources", response_model=list[LearningResourceResponse])
-async def list_resources(skill_id: int, db: AsyncSession = Depends(get_db)):
+async def list_resources(
+    skill_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
     result = await db.execute(
         select(LearningResource).where(LearningResource.skill_id == skill_id)
     )
@@ -112,7 +133,11 @@ async def list_resources(skill_id: int, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/{skill_id}/resources", response_model=LearningResourceResponse, status_code=201)
-async def create_resource(skill_id: int, data: LearningResourceCreate, db: AsyncSession = Depends(get_db)):
+async def create_resource(
+    skill_id: int, data: LearningResourceCreate, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
     resource = LearningResource(skill_id=skill_id, **data.model_dump())
     db.add(resource)
     await db.commit()
@@ -121,7 +146,11 @@ async def create_resource(skill_id: int, data: LearningResourceCreate, db: Async
 
 
 @router.put("/{skill_id}/resources/{resource_id}", response_model=LearningResourceResponse)
-async def update_resource(skill_id: int, resource_id: int, data: LearningResourceUpdate, db: AsyncSession = Depends(get_db)):
+async def update_resource(
+    skill_id: int, resource_id: int, data: LearningResourceUpdate,
+    db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+):
+    await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
     result = await db.execute(
         select(LearningResource).where(
             LearningResource.id == resource_id,
@@ -139,7 +168,11 @@ async def update_resource(skill_id: int, resource_id: int, data: LearningResourc
 
 
 @router.delete("/{skill_id}/resources/{resource_id}", status_code=204)
-async def delete_resource(skill_id: int, resource_id: int, db: AsyncSession = Depends(get_db)):
+async def delete_resource(
+    skill_id: int, resource_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
     result = await db.execute(
         delete(LearningResource).where(
             LearningResource.id == resource_id,
@@ -152,15 +185,23 @@ async def delete_resource(skill_id: int, resource_id: int, db: AsyncSession = De
 
 
 @router.get("/{skill_id}/notes", response_model=list[SkillNoteResponse])
-async def list_notes(skill_id: int, db: AsyncSession = Depends(get_db)):
+async def list_notes(
+    skill_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """一个技能的全部笔记。笔记是自动保存的、没有提交按钮，服务端拿不到原文就做不了复盘（⑤）"""
+    await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
     result = await db.execute(select(SkillNote).where(SkillNote.skill_id == skill_id))
     return result.scalars().all()
 
 
 @router.put("/{skill_id}/notes", response_model=SkillNoteResponse)
-async def upsert_note(skill_id: int, data: SkillNoteUpsert, db: AsyncSession = Depends(get_db)):
+async def upsert_note(
+    skill_id: int, data: SkillNoteUpsert, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """PUT 覆盖而非 POST 追加：同一块图谱内容只该有一条笔记（自动保存，每次覆盖前一版）"""
+    await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
     result = await db.execute(
         select(SkillNote).where(SkillNote.skill_id == skill_id, SkillNote.unit_key == data.unit_key)
     )
@@ -176,15 +217,16 @@ async def upsert_note(skill_id: int, data: SkillNoteUpsert, db: AsyncSession = D
 
 
 @router.post("/{skill_id}/notes/chat")
-async def chat_note(skill_id: int, data: NoteChatRequest, db: AsyncSession = Depends(get_db)):
+async def chat_note(
+    skill_id: int, data: NoteChatRequest, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """问一问（结论 5）：读这块笔记 → 轻点评 + 指不足，然后接着聊 —— 不是判分（结论 27）。
 
     messages: [] = 开场。服务端无状态：语境每次现拼（技能备注 + 这块图谱 + 最新笔记原文，结论 10）。
     内容边界取这块图谱（unit_key 就是节点 id）；老计划 `step{n}` 没有图谱，按技能整体聊。
     """
-    skill = (await db.execute(select(Skill).where(Skill.id == skill_id))).scalar_one_or_none()
-    if not skill:
-        raise HTTPException(status_code=404, detail="技能不存在")
+    skill = await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
 
     note = (await db.execute(
         select(SkillNote).where(SkillNote.skill_id == skill_id, SkillNote.unit_key == data.unit_key)
@@ -213,7 +255,11 @@ async def chat_note(skill_id: int, data: NoteChatRequest, db: AsyncSession = Dep
 
 
 @router.get("/{skill_id}/questions", response_model=list[InterviewQuestionResponse])
-async def list_questions(skill_id: int, db: AsyncSession = Depends(get_db)):
+async def list_questions(
+    skill_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
     result = await db.execute(
         select(InterviewQuestion).where(InterviewQuestion.skill_id == skill_id)
     )
@@ -221,7 +267,11 @@ async def list_questions(skill_id: int, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/{skill_id}/questions", response_model=InterviewQuestionResponse, status_code=201)
-async def create_question(skill_id: int, data: InterviewQuestionCreate, db: AsyncSession = Depends(get_db)):
+async def create_question(
+    skill_id: int, data: InterviewQuestionCreate, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
     question = InterviewQuestion(skill_id=skill_id, **data.model_dump())
     db.add(question)
     await db.commit()
@@ -230,7 +280,11 @@ async def create_question(skill_id: int, data: InterviewQuestionCreate, db: Asyn
 
 
 @router.put("/{skill_id}/questions/{question_id}", response_model=InterviewQuestionResponse)
-async def update_question(skill_id: int, question_id: int, data: InterviewQuestionUpdate, db: AsyncSession = Depends(get_db)):
+async def update_question(
+    skill_id: int, question_id: int, data: InterviewQuestionUpdate,
+    db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+):
+    await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
     result = await db.execute(
         select(InterviewQuestion).where(
             InterviewQuestion.id == question_id,
@@ -248,7 +302,11 @@ async def update_question(skill_id: int, question_id: int, data: InterviewQuesti
 
 
 @router.delete("/{skill_id}/questions/{question_id}", status_code=204)
-async def delete_question(skill_id: int, question_id: int, db: AsyncSession = Depends(get_db)):
+async def delete_question(
+    skill_id: int, question_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
     result = await db.execute(
         delete(InterviewQuestion).where(
             InterviewQuestion.id == question_id,
@@ -260,17 +318,20 @@ async def delete_question(skill_id: int, question_id: int, db: AsyncSession = De
     await db.commit()
 
 
-async def _node_evidence(db: AsyncSession, skill_id: int) -> dict[str, dict[str, list[int]]]:
+async def _node_evidence(
+    db: AsyncSession, skill_id: int, user_id: int,
+) -> dict[str, dict[str, list[int]]]:
     """刷题/考试这条来源的答题证据：{节点 id: {"quiz": [每题得分]}}。
 
     分数来自答题记录，不新存一份。重答同一题取最后一次（是「现在会不会」，
     不是「历史平均」）。加新来源（费曼等级、笔记完成度）时在这里塞新桶，
-    scoring.py 一行不用改。
+    scoring.py 一行不用改。只取本人的题 —— 别人的答题记录不能进你的图谱分。
     """
     from app.models.quiz import Question, QuizAnswer
     rows = (await db.execute(
         select(Question, QuizAnswer)
         .join(QuizAnswer, QuizAnswer.question_id == Question.id)
+        .where(Question.user_id == user_id)
         .order_by(QuizAnswer.answered_at)
     )).all()
 
@@ -287,7 +348,7 @@ async def _node_evidence(db: AsyncSession, skill_id: int) -> dict[str, dict[str,
     return evidence
 
 
-async def _graph_summary(skill: Skill, db: AsyncSession) -> dict | None:
+async def _graph_summary(skill: Skill, db: AsyncSession, user_id: int) -> dict | None:
     """卡片正面三件套（设计 4.1）：覆盖率 / 最低的一块 / 单元数。没图谱 → None。
 
     跟 GET /graph 同一套算分（scoring.py），所以卡片和展开的数字永远一致。
@@ -299,7 +360,7 @@ async def _graph_summary(skill: Skill, db: AsyncSession) -> dict | None:
     except Exception as e:
         logger.warning(f"技能 {skill.id} 图谱解析失败，卡片摘要按未生成处理: {e}")
         return None
-    scores = compute_scores(nodes, await _node_evidence(db, skill.id))
+    scores = compute_scores(nodes, await _node_evidence(db, skill.id, user_id))
 
     total = tested = 0
 
@@ -344,39 +405,41 @@ async def _graph_summary(skill: Skill, db: AsyncSession) -> dict | None:
     }
 
 
-async def _resp_with_summary(skill: Skill, db: AsyncSession) -> dict:
+async def _resp_with_summary(skill: Skill, db: AsyncSession, user_id: int) -> dict:
     """SkillResponse + 现算的 graph_summary。update 后前端整对象替换 store，摘要丢了卡片就瞎了"""
     return {
         **SkillResponse.model_validate(skill).model_dump(),
-        "graph_summary": await _graph_summary(skill, db),
+        "graph_summary": await _graph_summary(skill, db, user_id),
     }
 
 
 @router.get("/{skill_id}/graph")
-async def get_knowledge_graph(skill_id: int, db: AsyncSession = Depends(get_db)):
+async def get_knowledge_graph(
+    skill_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """读取知识图谱 + 分数。未生成返回 null（卡片据此显示「未生成图谱」）。
 
     scores 是自下而上算的（scoring.py），和覆盖率配对看才有意义：
     未测不摊进平均，所以「1/4 子节点测过且满分」的单元分也是 100。
     """
-    result = await db.execute(select(Skill).where(Skill.id == skill_id))
-    skill = result.scalar_one_or_none()
-    if not skill:
-        raise HTTPException(status_code=404, detail="技能不存在")
+    skill = await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
     if not skill.knowledge_graph:
         return None
     data = json.loads(skill.knowledge_graph)
-    data["scores"] = compute_scores(data["nodes"], await _node_evidence(db, skill_id))
+    data["scores"] = compute_scores(
+        data["nodes"], await _node_evidence(db, skill_id, user.id)
+    )
     return data
 
 
 @router.post("/{skill_id}/graph")
-async def create_knowledge_graph(skill_id: int, db: AsyncSession = Depends(get_db)):
+async def create_knowledge_graph(
+    skill_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """AI 生成并保存知识图谱（技能级，生成一次）。"""
-    result = await db.execute(select(Skill).where(Skill.id == skill_id))
-    skill = result.scalar_one_or_none()
-    if not skill:
-        raise HTTPException(status_code=404, detail="技能不存在")
+    skill = await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
 
     graph = await generate_knowledge_graph(skill.name, skill.notes or "")
     # 空图谱不落库：失败态不该污染持久化，重进页面仍是「未生成图谱」
@@ -388,12 +451,12 @@ async def create_knowledge_graph(skill_id: int, db: AsyncSession = Depends(get_d
 
 
 @router.get("/{skill_id}/learning-plan")
-async def get_learning_plan(skill_id: int, db: AsyncSession = Depends(get_db)):
+async def get_learning_plan(
+    skill_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """获取技能的 AI 学习计划"""
-    result = await db.execute(select(Skill).where(Skill.id == skill_id))
-    skill = result.scalar_one_or_none()
-    if not skill:
-        raise HTTPException(status_code=404, detail="技能不存在")
+    skill = await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
 
     plan = skill.learning_plan or ""
     if plan:
@@ -408,12 +471,12 @@ class LearningPlanRequest(BaseModel):
 
 
 @router.post("/{skill_id}/learning-plan")
-async def create_learning_plan(skill_id: int, data: LearningPlanRequest, db: AsyncSession = Depends(get_db)):
+async def create_learning_plan(
+    skill_id: int, data: LearningPlanRequest, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """AI 生成并保存学习计划"""
-    result = await db.execute(select(Skill).where(Skill.id == skill_id))
-    skill = result.scalar_one_or_none()
-    if not skill:
-        raise HTTPException(status_code=404, detail="技能不存在")
+    skill = await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
 
     # 结论 8：图谱先生成，学习计划据图切分。没图就没法切 —— 不能退回「凭空排计划」那套
     import json

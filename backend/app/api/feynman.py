@@ -8,9 +8,11 @@ from fastapi.responses import StreamingResponse, FileResponse
 from sqlalchemy import select, desc, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth import get_current_user, owned_or_404
 from app.database.connection import get_db
 from app.models.feynman import FeynmanTopic, FeynmanMessage, FeynmanProblem
 from app.models.skill import Skill
+from app.models.user import User
 from app.schemas.feynman import (
     CreateTopicRequest,
     MessageRequest,
@@ -100,12 +102,8 @@ def _points_of(topic: FeynmanTopic) -> list[dict]:
     return json.loads(topic.knowledge_points) if topic.knowledge_points else []
 
 
-async def _load_topic(topic_id: int, db: AsyncSession) -> FeynmanTopic:
-    result = await db.execute(select(FeynmanTopic).where(FeynmanTopic.id == topic_id))
-    topic = result.scalar_one_or_none()
-    if not topic:
-        raise HTTPException(status_code=404, detail="房间不存在")
-    return topic
+async def _load_topic(topic_id: int, db: AsyncSession, user_id: int) -> FeynmanTopic:
+    return await owned_or_404(db, FeynmanTopic, topic_id, user_id, "房间不存在")
 
 
 async def _load_messages(topic_id: int, db: AsyncSession) -> list[FeynmanMessage]:
@@ -117,7 +115,10 @@ async def _load_messages(topic_id: int, db: AsyncSession) -> list[FeynmanMessage
 
 # ─── 创建房间 ────────────────────────────────────────────
 @router.post("/topics", response_model=FeynmanTopicResponse, status_code=201)
-async def create_topic(data: CreateTopicRequest, db: AsyncSession = Depends(get_db)):
+async def create_topic(
+    data: CreateTopicRequest, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """从技能库选主题创建费曼教学房间"""
     name = data.name.strip()
     if not name:
@@ -126,10 +127,7 @@ async def create_topic(data: CreateTopicRequest, db: AsyncSession = Depends(get_
     # 点单：技能图谱的顶层节点，建房间时冻结成判级的锚（D12）
     points: list[dict] = []
     if data.skill_id:
-        result = await db.execute(select(Skill).where(Skill.id == data.skill_id))
-        skill = result.scalar_one_or_none()
-        if not skill:
-            raise HTTPException(status_code=404, detail="技能不存在")
+        skill = await owned_or_404(db, Skill, data.skill_id, user.id, "技能不存在")
         if skill.knowledge_graph:
             try:
                 nodes = json.loads(skill.knowledge_graph)["nodes"]
@@ -142,6 +140,7 @@ async def create_topic(data: CreateTopicRequest, db: AsyncSession = Depends(get_
                 logger.warning(f"费曼房间取图谱点单失败，按无点单降级: {e}")
 
     topic = FeynmanTopic(
+        user_id=user.id,
         skill_id=data.skill_id, name=name, level=1, status="learning", breadth_left=2, depth_left=2,
         knowledge_points=json.dumps(points, ensure_ascii=False) if points else None,
     )
@@ -153,8 +152,14 @@ async def create_topic(data: CreateTopicRequest, db: AsyncSession = Depends(get_
 
 # ─── 房间列表 ───────────────────────────────────────────
 @router.get("/topics", response_model=list[FeynmanTopicListItem])
-async def list_topics(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(FeynmanTopic).order_by(FeynmanTopic.updated_at.desc()))
+async def list_topics(
+    db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        select(FeynmanTopic)
+        .where(FeynmanTopic.user_id == user.id)
+        .order_by(FeynmanTopic.updated_at.desc())
+    )
     topics = result.scalars().all()
 
     items = []
@@ -172,8 +177,11 @@ async def list_topics(db: AsyncSession = Depends(get_db)):
 
 # ─── 房间详情 ───────────────────────────────────────────
 @router.get("/topics/{topic_id}", response_model=FeynmanTopicResponse)
-async def get_topic(topic_id: int, db: AsyncSession = Depends(get_db)):
-    topic = await _load_topic(topic_id, db)
+async def get_topic(
+    topic_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    topic = await _load_topic(topic_id, db, user.id)
     messages = [_msg_to_dict(m) for m in await _load_messages(topic_id, db)]
     problems = [_problem_to_dict(p) for p in await _load_problems(topic_id, db)]
     return FeynmanTopicResponse(**_topic_to_dict(topic), problems=problems, messages=messages)
@@ -181,8 +189,11 @@ async def get_topic(topic_id: int, db: AsyncSession = Depends(get_db)):
 
 # ─── 发消息（SSE：定级 → 流式回复）──────────────────────
 @router.post("/topics/{topic_id}/message")
-async def send_message(topic_id: int, data: MessageRequest, db: AsyncSession = Depends(get_db)):
-    topic = await _load_topic(topic_id, db)
+async def send_message(
+    topic_id: int, data: MessageRequest, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    topic = await _load_topic(topic_id, db, user.id)
     if topic.status == "completed":
         raise HTTPException(status_code=400, detail="该房间已完成学习")
     if not data.content.strip():
@@ -289,9 +300,12 @@ async def send_message(topic_id: int, data: MessageRequest, db: AsyncSession = D
 
 # ─── 问题跟踪 ──────────────────────────────────────────
 @router.post("/topics/{topic_id}/problems", response_model=FeynmanProblemResponse, status_code=201)
-async def create_problem(topic_id: int, data: CreateProblemRequest, db: AsyncSession = Depends(get_db)):
+async def create_problem(
+    topic_id: int, data: CreateProblemRequest, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """手动记录一条教学问题/卡点（AI 不自动收录，只提示）"""
-    await _load_topic(topic_id, db)
+    await _load_topic(topic_id, db, user.id)
     content = data.content.strip()
     if not content:
         raise HTTPException(status_code=400, detail="问题不能为空")
@@ -305,10 +319,11 @@ async def create_problem(topic_id: int, data: CreateProblemRequest, db: AsyncSes
 
 @router.put("/topics/{topic_id}/problems/{problem_id}", response_model=FeynmanProblemResponse)
 async def update_problem(
-    topic_id: int, problem_id: int, data: UpdateProblemRequest, db: AsyncSession = Depends(get_db)
+    topic_id: int, problem_id: int, data: UpdateProblemRequest, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     """标记解决 / 重开"""
-    await _load_topic(topic_id, db)
+    await _load_topic(topic_id, db, user.id)
     result = await db.execute(
         select(FeynmanProblem).where(FeynmanProblem.id == problem_id, FeynmanProblem.topic_id == topic_id)
     )
@@ -329,8 +344,11 @@ async def update_problem(
 
 # ─── 生成 PPT 报告 ──────────────────────────────────────
 @router.post("/topics/{topic_id}/report")
-async def generate_report(topic_id: int, db: AsyncSession = Depends(get_db)):
-    topic = await _load_topic(topic_id, db)
+async def generate_report(
+    topic_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    topic = await _load_topic(topic_id, db, user.id)
     messages = [_msg_to_dict(m) for m in await _load_messages(topic_id, db)]
 
     # 一直没讲到的知识点进报告薄弱点页（覆盖条上那些虚线点，最后要落到「下一步」）
@@ -361,8 +379,11 @@ async def generate_report(topic_id: int, db: AsyncSession = Depends(get_db)):
 
 # ─── 删除房间 ───────────────────────────────────────────
 @router.delete("/topics/{topic_id}")
-async def delete_topic(topic_id: int, db: AsyncSession = Depends(get_db)):
-    topic = await _load_topic(topic_id, db)
+async def delete_topic(
+    topic_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    topic = await _load_topic(topic_id, db, user.id)
     await db.delete(topic)
     await db.commit()
     return {"ok": True}

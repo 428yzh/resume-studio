@@ -22,6 +22,25 @@ class Base(DeclarativeBase):
     pass
 
 
+# 有 user_id 的 8 张根表（子表通过父记录继承归属）。
+# 新库由 create_all 建列；老库靠 _ensure_user_columns 补，两边的列名/索引名必须一致。
+_USER_SCOPED_TABLES = (
+    "resumes", "jd_analyses", "skills", "jobs",
+    "questions", "quiz_sessions", "mock_interviews", "feynman_topics",
+)
+
+
+def _ensure_user_columns(conn) -> None:
+    """幂等迁移：老库补 user_id 列 + 索引（SQLite ALTER 补不了外键，所以 user_id 无 FK）。"""
+    for table in _USER_SCOPED_TABLES:
+        cols = {row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})")}
+        if "user_id" not in cols:
+            conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN user_id INTEGER")
+        conn.exec_driver_sql(
+            f"CREATE INDEX IF NOT EXISTS ix_{table}_user_id ON {table} (user_id)"
+        )
+
+
 async def get_db():
     async with async_session() as session:
         try:
@@ -32,6 +51,7 @@ async def get_db():
 
 async def init_db():
     async with engine.begin() as conn:
+        from app.models.user import User, AuthSession  # noqa
         from app.models.resume import Resume  # noqa
         from app.models.template import ResumeTemplate  # noqa
         from app.models.jd_analysis import JDAnalysis  # noqa
@@ -41,6 +61,7 @@ async def init_db():
         from app.models.mock_interview import MockInterview, MockInterviewMessage  # noqa
         from app.models.feynman import FeynmanTopic, FeynmanMessage, FeynmanProblem  # noqa
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_ensure_user_columns)
 
         # Migrate: add new columns to mock_interviews if missing
         # 只吞 "duplicate column" 这一种 OperationalError；写错表名/库被锁等真问题必须炸出来

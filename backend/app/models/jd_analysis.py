@@ -6,6 +6,7 @@ class JDAnalysis(Base):
     __tablename__ = "jd_analyses"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, nullable=True, index=True)
     company = Column(String(200), default="")
     position = Column(String(200), default="")
     jd_text = Column(Text, nullable=False)

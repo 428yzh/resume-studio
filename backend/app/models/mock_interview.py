@@ -6,6 +6,7 @@ class MockInterview(Base):
     __tablename__ = "mock_interviews"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, nullable=True, index=True)
     jd_analysis_id = Column(Integer, ForeignKey("jd_analyses.id"), nullable=True)
     position = Column(String(200), default="")
     company = Column(String(200), default="")
