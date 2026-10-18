@@ -44,7 +44,7 @@
 | Word | docx v9 | 简历导出 `.docx`（`core/services/docxService.ts`）。**动态 import，独立 chunk（391KB），只点导出时才拉**，不进主 bundle |
 | 状态管理 | Zustand v5 | 零 DOM 依赖 |
 | 数据库 | SQLite + aiosqlite | 异步，无需额外部署 |
-| 测试 | pytest + httpx + vitest + Playwright | 后端 185 / 前端 110 / E2E 12 |
+| 测试 | pytest + httpx + vitest + Playwright | 后端 214 / 前端 119 / E2E 12 |
 
 ## 架构
 
@@ -247,7 +247,7 @@ frontend/
 │   ├── main.tsx              ← 入口
 │   └── index.css             ← Tailwind v4 全局样式
 │
-├── tests/                    ← 单元测试 (vitest, 17 个文件 / 117 用例)
+├── tests/                    ← 单元测试 (vitest, 17 个文件 / 119 用例)
 │   ├── api_client.test.ts / models.test.ts
 │   ├── resume_service.test.ts / docx_service.test.ts
 │   ├── resume_store.test.ts / skill_store.test.ts
