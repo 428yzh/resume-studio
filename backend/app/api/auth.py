@@ -1,9 +1,12 @@
-"""邮箱 + 密码注册 / 登录 / 登出 / 当前用户。邀请码注册，无邮箱验证（不接 SMTP）。"""
+"""邮箱 + 密码注册 / 登录 / 登出 / 当前用户 + 邮箱验证 / 找回密码。
+
+邀请码注册；邮箱验证不挡登录（只影响横幅提示和找回密码的可靠性）。
+"""
 import asyncio
 import re
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
@@ -16,11 +19,17 @@ from app.auth import (
     _DUMMY_HASH,
 )
 from app.database.connection import get_db
-from app.models.user import AuthSession, User
+from app.models.user import AuthSession, AuthToken, User
+from app.services.email_service import (
+    email_configured, send_password_reset_email, send_verification_email,
+)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+EMAIL_VERIFY_TTL = timedelta(hours=24)
+PASSWORD_RESET_TTL = timedelta(hours=1)
 
 
 def _normalize_email(v: str) -> str:
@@ -56,7 +65,27 @@ class UserOut(BaseModel):
 
     id: int
     email: str
+    # 模型上的 property（email_verified_at is not None），不落库
+    email_verified: bool = False
     created_at: datetime | None = None
+
+
+class TokenIn(BaseModel):
+    token: str = Field(min_length=10, max_length=200)
+
+
+class ForgotPasswordIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def _valid_email(cls, v: str) -> str:
+        return _normalize_email(v)
+
+
+class ResetPasswordIn(BaseModel):
+    token: str = Field(min_length=10, max_length=200)
+    password: str = Field(min_length=8, max_length=128)
 
 
 def _new_session(user_id: int) -> tuple[str, AuthSession]:
@@ -68,9 +97,50 @@ def _new_session(user_id: int) -> tuple[str, AuthSession]:
     )
 
 
+async def _issue_token(
+    db: AsyncSession, user_id: int, kind: str, ttl: timedelta,
+) -> str:
+    """发一个一次性 token：同一用户同一 kind 只留最新一条。返回明文（只进邮件）。"""
+    await db.execute(delete(AuthToken).where(
+        AuthToken.user_id == user_id, AuthToken.kind == kind,
+    ))
+    raw = new_session_token()
+    db.add(AuthToken(
+        user_id=user_id,
+        kind=kind,
+        token_hash=hash_session_token(raw),
+        expires_at=utcnow() + ttl,
+    ))
+    await db.commit()
+    return raw
+
+
+async def _valid_token(db: AsyncSession, raw: str, kind: str) -> AuthToken:
+    """未使用且未过期；其余一律同一句 400，不区分「不存在 / 过期 / 用过」。"""
+    token = (await db.execute(select(AuthToken).where(
+        AuthToken.token_hash == hash_session_token(raw),
+        AuthToken.kind == kind,
+        AuthToken.used_at.is_(None),
+        AuthToken.expires_at > utcnow(),
+    ))).scalar_one_or_none()
+    if not token:
+        raise HTTPException(status_code=400, detail="链接无效或已过期")
+    return token
+
+
+async def _queue_verification(
+    db: AsyncSession, background: BackgroundTasks, user: User,
+) -> None:
+    if not email_configured():
+        return
+    raw = await _issue_token(db, user.id, "verify", EMAIL_VERIFY_TTL)
+    background.add_task(send_verification_email, user.email, raw)
+
+
 @router.post("/register", response_model=UserOut, status_code=201)
 async def register(
     data: RegisterIn, request: Request, response: Response,
+    background: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ):
     check_rate_limit("register", client_ip(request), 5)
@@ -102,6 +172,8 @@ async def register(
 
     await db.refresh(user)
     set_session_cookie(response, token)
+    # 发信失败不影响注册；没配 SMTP 就连 token 也不建
+    await _queue_verification(db, background, user)
     return user
 
 
@@ -150,3 +222,70 @@ async def logout(request: Request, db: AsyncSession = Depends(get_db)):
 @router.get("/me", response_model=UserOut)
 async def me(user: User = Depends(get_current_user)):
     return user
+
+
+# ─── 邮箱验证 / 找回密码 ──────────────────────────────────────
+
+@router.post("/verify-email", status_code=204)
+async def verify_email(data: TokenIn, db: AsyncSession = Depends(get_db)):
+    token = await _valid_token(db, data.token, "verify")
+    user = await db.get(User, token.user_id)
+    if not user:
+        raise HTTPException(status_code=400, detail="链接无效或已过期")
+    token.used_at = utcnow()
+    if user.email_verified_at is None:
+        user.email_verified_at = utcnow()
+    await db.commit()
+    return Response(status_code=204)
+
+
+@router.post("/resend-verification", status_code=204)
+async def resend_verification(
+    background: BackgroundTasks,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """已登录用户重发验证信。3 次/10 分钟，防拿别人账号刷邮件。"""
+    if user.email_verified_at is not None:
+        return Response(status_code=204)
+    check_rate_limit("resend-verify", str(user.id), 3, 600)
+    if not email_configured():
+        raise HTTPException(status_code=503, detail="邮件服务暂未配置")
+    await _queue_verification(db, background, user)
+    return Response(status_code=204)
+
+
+@router.post("/forgot-password")
+async def forgot_password(
+    data: ForgotPasswordIn, request: Request, background: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+):
+    """无论邮箱是否存在都回同一句：不泄露注册信息，也不透露 SMTP 配置。"""
+    check_rate_limit("forgot-ip", client_ip(request), 10)
+    check_rate_limit("forgot-email", data.email, 3, 900)
+
+    user = (await db.execute(
+        select(User).where(User.email == data.email)
+    )).scalar_one_or_none()
+    if user and email_configured():
+        raw = await _issue_token(db, user.id, "reset", PASSWORD_RESET_TTL)
+        background.add_task(send_password_reset_email, user.email, raw)
+    return {"message": "如果该邮箱已注册，重置链接已发送，请查收邮件"}
+
+
+@router.post("/reset-password", status_code=204)
+async def reset_password(data: ResetPasswordIn, db: AsyncSession = Depends(get_db)):
+    token = await _valid_token(db, data.token, "reset")
+    user = await db.get(User, token.user_id)
+    if not user:
+        raise HTTPException(status_code=400, detail="链接无效或已过期")
+
+    user.password_hash = await asyncio.to_thread(hash_password, data.password)
+    # 能收到重置邮件 = 邮箱归本人；顺手补上验证状态
+    if user.email_verified_at is None:
+        user.email_verified_at = utcnow()
+    token.used_at = utcnow()
+    # 改密后所有旧会话失效（包括当前浏览器）
+    await db.execute(delete(AuthSession).where(AuthSession.user_id == user.id))
+    await db.commit()
+    return Response(status_code=204)

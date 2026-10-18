@@ -104,16 +104,29 @@ class LearningResourceUpdate(BaseModel):
 class SkillNoteUpsert(BaseModel):
     """unit_key：这条笔记挂在哪一块图谱上（node_ids 逗号连接 / 老计划 "step{n}"）"""
     unit_key: str
-    # JSON {cues, notes, summary}，原样存原样取 —— 服务端只有在复盘时才拆开读 notes 字段
-    cornell: str = ""
+    # JSON {cues, notes, summary}，原样存原样取 —— 服务端只有在复盘时才拆开读 notes 字段。
+    # None = 这次只改便签，别把 Cornell 覆盖成空
+    cornell: Optional[str] = None
+    # 漂浮便签原文；None 同理（只改 Cornell 时保留便签）
+    sticky: Optional[str] = None
 
 
 class SkillNoteResponse(BaseModel):
     unit_key: str
     cornell: str
+    sticky: str = ""
     updated_at: Optional[datetime] = None
 
     model_config = {"from_attributes": True}
+
+
+class UnitProgressUpdate(BaseModel):
+    unit_key: str
+    completed: bool
+
+
+class UnitProgressResponse(BaseModel):
+    completed_units: list[str] = []
 
 
 class NoteChatMessage(BaseModel):

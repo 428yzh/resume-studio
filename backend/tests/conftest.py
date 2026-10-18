@@ -68,6 +68,11 @@ def _reset_auth_state(monkeypatch):
     monkeypatch.setattr(settings, "invite_codes", "test-invite")
     monkeypatch.setattr(settings, "extension_token", "")
     monkeypatch.setattr(settings, "session_cookie_secure", False)
+    # 默认关闭邮件：测试里要发信的用例自己打开
+    monkeypatch.setattr(settings, "smtp_host", "")
+    monkeypatch.setattr(settings, "smtp_from", "")
+    monkeypatch.setattr(settings, "smtp_user", "")
+    monkeypatch.setattr(settings, "app_base_url", "http://test")
 
 
 @pytest_asyncio.fixture(scope="function")

@@ -18,6 +18,9 @@ class Skill(Base):
     # JSON：AI 生成的知识图谱（严格树）。NULL = 还没生成 —— 卡片据此显示「未生成图谱」，
     # 所以它必须能和「生成了一张空图」区分开，不能用 "" 当默认值
     knowledge_graph = Column(Text, nullable=True)
+    # JSON 数组：手动勾选「已完成」的单元 unit_key（节点 id 逗号连接 / 老计划 "step{n}"）。
+    # 用 unit_key 不用步骤号：重新切分学习计划后步骤号会指向别的内容（同 skill_notes.unit_key）
+    completed_units = Column(Text, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
 
     @property
@@ -53,6 +56,8 @@ class SkillNote(Base):
     # JSON {cues, notes, summary}。存 Text 不存 JSON 列：跟本表其余 JSON 字段一致，
     # 且笔记只整体读写，不按字段查询
     cornell = Column(Text, default="")
+    # 漂浮便签（随手记）原文。跟 Cornell 共用 (skill_id, unit_key)，但不参与计分
+    sticky = Column(Text, default="")
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
 

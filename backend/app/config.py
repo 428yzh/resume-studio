@@ -17,6 +17,15 @@ class Settings(BaseSettings):
     session_cookie_secure: bool = False
     # BOSS 扩展共享密钥；空 = 扩展的两个端点不可用（扩展发不了 HttpOnly Cookie）
     extension_token: str = ""
+    # SMTP：空 = 邮件功能关闭（注册/登录照常，只是不发验证信 / 无法找回密码）
+    smtp_host: str = ""
+    smtp_port: int = 465
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""  # 一般与 smtp_user 相同
+    smtp_tls: str = "ssl"  # ssl（465）/ starttls（587）/ none
+    # 邮件里的链接前缀（前端地址）。上公网改成 https://你的域名
+    app_base_url: str = "http://localhost:5173"
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
 

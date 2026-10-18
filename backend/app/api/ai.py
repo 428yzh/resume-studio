@@ -1,11 +1,13 @@
 import json
 import logging
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import get_current_user, owned_or_404
 from app.database.connection import get_db
+from app.models.ai_cache import AiCache
 from app.models.skill import Skill
 from app.models.user import User
 from app.services.ai_service import polish_resume, polish_resume_stream, generate_skill_questions, explain_topic, generate_cornell_prompts, _find_nodes, _render_graph_for_prompt
@@ -53,6 +55,58 @@ class SkillQuestionsRequest(BaseModel):
 
 class SkillQuestionsResponse(BaseModel):
     questions: list[dict]
+
+
+class CachePutRequest(BaseModel):
+    key: str = Field(min_length=1, max_length=255)
+    value: str
+
+
+# ─── AI 结果缓存（讲解 / 线索 / 关键词 / JD 面试题） ─────────────
+# key 由前端定义并带 skillId / 技术名；服务端只管按用户存取。
+
+@router.get("/cache")
+async def get_ai_cache(
+    key: str = Query(min_length=1, max_length=255),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    value = (await db.execute(select(AiCache.value).where(
+        AiCache.user_id == user.id, AiCache.cache_key == key,
+    ))).scalar_one_or_none()
+    return {"value": value}
+
+
+@router.put("/cache", status_code=204)
+async def put_ai_cache(
+    data: CachePutRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    if len(data.value) > 200_000:
+        raise HTTPException(status_code=413, detail="缓存内容过大")
+    row = (await db.execute(select(AiCache).where(
+        AiCache.user_id == user.id, AiCache.cache_key == data.key,
+    ))).scalar_one_or_none()
+    if row:
+        row.value = data.value
+    else:
+        db.add(AiCache(user_id=user.id, cache_key=data.key, value=data.value))
+    await db.commit()
+    return Response(status_code=204)
+
+
+@router.delete("/cache", status_code=204)
+async def delete_ai_cache(
+    key: str = Query(min_length=1, max_length=255),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    await db.execute(delete(AiCache).where(
+        AiCache.user_id == user.id, AiCache.cache_key == key,
+    ))
+    await db.commit()
+    return Response(status_code=204)
 
 
 @router.post("/polish", response_model=PolishResponse)

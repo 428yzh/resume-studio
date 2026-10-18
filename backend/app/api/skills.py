@@ -17,6 +17,7 @@ from app.schemas.skill import (
     LearningResourceCreate, LearningResourceUpdate, LearningResourceResponse,
     InterviewQuestionCreate, InterviewQuestionUpdate, InterviewQuestionResponse,
     SkillNoteUpsert, SkillNoteResponse, NoteChatRequest,
+    UnitProgressUpdate, UnitProgressResponse,
 )
 from app.services.ai_service import (
     generate_learning_plan, generate_knowledge_graph,
@@ -207,13 +208,54 @@ async def upsert_note(
     )
     note = result.scalar_one_or_none()
     if note:
-        note.cornell = data.cornell
+        # None = 这次没带这个字段，保留原值（Cornell 和便签各自自动保存，互不覆盖）
+        if data.cornell is not None:
+            note.cornell = data.cornell
+        if data.sticky is not None:
+            note.sticky = data.sticky
     else:
-        note = SkillNote(skill_id=skill_id, unit_key=data.unit_key, cornell=data.cornell)
+        note = SkillNote(
+            skill_id=skill_id, unit_key=data.unit_key,
+            cornell=data.cornell or "", sticky=data.sticky or "",
+        )
         db.add(note)
     await db.commit()
     await db.refresh(note)
     return note
+
+
+def _completed_units(skill: Skill) -> list[str]:
+    try:
+        value = json.loads(skill.completed_units or "[]")
+        return [str(v) for v in value] if isinstance(value, list) else []
+    except (TypeError, ValueError):
+        return []
+
+
+@router.get("/{skill_id}/progress", response_model=UnitProgressResponse)
+async def get_progress(
+    skill_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    skill = await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
+    return UnitProgressResponse(completed_units=_completed_units(skill))
+
+
+@router.put("/{skill_id}/progress", response_model=UnitProgressResponse)
+async def set_progress(
+    skill_id: int, data: UnitProgressUpdate, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """勾选 / 取消勾选一个学习单元。unit_key 与笔记同一套约定（节点 id / "step{n}"）。"""
+    skill = await owned_or_404(db, Skill, skill_id, user.id, "技能不存在")
+    units = _completed_units(skill)
+    if data.completed and data.unit_key not in units:
+        units.append(data.unit_key)
+    elif not data.completed and data.unit_key in units:
+        units.remove(data.unit_key)
+    skill.completed_units = json.dumps(units, ensure_ascii=False)
+    await db.commit()
+    return UnitProgressResponse(completed_units=units)
 
 
 @router.post("/{skill_id}/notes/chat")

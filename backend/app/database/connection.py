@@ -41,6 +41,25 @@ def _ensure_user_columns(conn) -> None:
         )
 
 
+def _ensure_column(conn, table: str, column: str, ddl: str) -> None:
+    """幂等补列。表名/列名都是代码里的常量，无注入面。"""
+    cols = {row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})")}
+    if column not in cols:
+        conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {ddl}")
+
+
+def _ensure_new_columns(conn) -> None:
+    """账号 / 学习数据落服务端后新增的列（新库 create_all 已建，老库在这里补）。"""
+    _ensure_column(conn, "users", "email_verified_at", "email_verified_at DATETIME")
+    _ensure_column(conn, "skills", "completed_units", "completed_units TEXT")
+    _ensure_column(conn, "skill_notes", "sticky", "sticky TEXT DEFAULT ''")
+
+
+def _drop_obsolete_tables(conn) -> None:
+    """设置页 2026-10-14 已整套下掉；老库里残留的 app_settings 空表不再需要。"""
+    conn.exec_driver_sql("DROP TABLE IF EXISTS app_settings")
+
+
 async def get_db():
     async with async_session() as session:
         try:
@@ -51,7 +70,7 @@ async def get_db():
 
 async def init_db():
     async with engine.begin() as conn:
-        from app.models.user import User, AuthSession  # noqa
+        from app.models.user import User, AuthSession, AuthToken  # noqa
         from app.models.resume import Resume  # noqa
         from app.models.template import ResumeTemplate  # noqa
         from app.models.jd_analysis import JDAnalysis  # noqa
@@ -60,8 +79,11 @@ async def init_db():
         from app.models.quiz import Question, QuizSession, QuizAnswer  # noqa
         from app.models.mock_interview import MockInterview, MockInterviewMessage  # noqa
         from app.models.feynman import FeynmanTopic, FeynmanMessage, FeynmanProblem  # noqa
+        from app.models.ai_cache import AiCache  # noqa
         await conn.run_sync(Base.metadata.create_all)
         await conn.run_sync(_ensure_user_columns)
+        await conn.run_sync(_ensure_new_columns)
+        await conn.run_sync(_drop_obsolete_tables)
 
         # Migrate: add new columns to mock_interviews if missing
         # 只吞 "duplicate column" 这一种 OperationalError；写错表名/库被锁等真问题必须炸出来
