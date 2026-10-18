@@ -19,7 +19,7 @@
 13. **AI 审计日志 + 防提示词注入** — 单点补丁包装 `client.chat.completions.create`（`_get_client` 内 `_patch_audit`，幂等，覆盖全部调用点含 feynman）：每次 AI 调用一行 JSON 落 `backend/logs/ai_audit.log`（RotatingFileHandler 5MB×3，字段：feature/status/injection/token 用量/耗时/生成内容全文，流式 usage 取最后 chunk、取不到按 4 字符/token 估算）。**落盘前脱敏**（`sanitize_log`，2026-10-18）：email / 手机号 / 身份证 / `sk-` key / Bearer / `api_key=` 掩码后再写，`chars` 仍按原文长度算；人名等自由文本不做正则猜测。安全分两层（参考 DeepSeek-Harness 指令/数据分离）：L1 防注入声明 + user 内容 `<user_input>` 定界符包裹；L2 注入模式正则检测（忽略指令/system prompt/角色扮演/DAN mode）命中 → 日志标记 `injection=1`。job_service 的 httpx 直连单独加声明 + 打点。审计失败只吞掉不影响主流程。**feature 标签取调用方函数名，要跳过 `Agent.call` 这层共同帧**（不跳的话图谱/计划/讲解/复盘全记成 `call`，等于没打标签）。`duration_ms` 单位就是毫秒（2026-10-03 修：`audit()` 里曾对已是毫秒的值又乘 1000，日志里 13 秒的调用记成 13125000；所有调用方传的都是 `(monotonic()-start)*1000`，已随 TC-AUDIT 的单位断言钉住）
 14. **AI 服务配置** — **已回退（2026-10-14，commit `ed25756`，可 cherry-pick）**：用户自填 key 的设置页整套下掉（页面 / 导航 ⚙ / `app_settings` 表 / `GET|PUT /api/settings`），回到 .env 供 key。**模型名唯一来源仍是 `settings.deepseek_model`**（19 处写死 2026-10-13 已收敛，这次没跟着回退；search.js 的 `WEBSEARCH_MODEL` 同源）。已知锁定：岗位推荐 / 资源联网搜索走 DeepSeek 专属 `/anthropic` 端点，换非 DeepSeek 服务时降级（岗位推荐走 error 信封明确报错，不再是静默空列表）
 15. **首访引导（一次性聚光灯导览）** — driver.js（~5KB 零依赖），`core/services/onboarding.ts` 的 `TOURS` 注册表一份导览一个 id；「看过」标记按 id + 用户隔离（`onboarding__tour__{id}__u{userId}`，见 #17），旧单键 `onboarding__tour_seen` 只读、只当 welcome 看过并迁移（老用户不重弹落地页）。**welcome**：落地页 `/resumes` 自动弹一次，5 步（2026-10-14 起，「未配 key 去设置」那步随设置页一起删）：无锚点欢迎步（居中）→ JD 分析 → 技能库 → 题库 → 收尾在「新建简历」按钮。**jd-result（2026-10-15）**：JD 分析出结果后弹一次，4 步（批量导入技能库 → 点技术名出面试题 → JD 专属题 → 分析历史）—— 触发挂 JDAnalysis 的 `justAnalyzed` 开关（这次真的分析成功且非降级壳才算），历史切换 / 深链展示 / 降级都不弹。走完 / 跳过 / Esc / 切页都算看过，之后永不再弹（**没有问号重开入口**）。**锚点走 `data-tour` 属性**（按名字引用，认锚点不认文案 —— 改界面文字不会让导览指错）；锚点没渲染出来就跳过该步，宁缺勿指错
-16. **用户账号系统（2026-10-18）** — 邮箱 + 密码 + **邀请码注册**（`INVITE_CODES` 逗号分隔，空 = 注册关闭），无邮箱验证。**会话走 HttpOnly Cookie**（`rp_session`，SameSite=Lax，30 天；库里 `auth_sessions` 只存 token 的 sha256）—— 同源 SSE / 上传 / 裸 fetch 都自动带 Cookie，前端不用逐个加头；密码 stdlib `hashlib.scrypt`（未知邮箱也跑 dummy hash 防时序探测）。**数据隔离**：8 张根表加 `user_id`（resumes / jd_analyses / skills / jobs / questions / quiz_sessions / mock_interviews / feynman_topics），子表通过父记录继承；按 id 取改删统一 `owned_or_404`（404 不泄露存在性），列表/刷新显式按 user 过滤，**岗位刷新只删本人的缓存**；技能同名查重按用户。**首个注册用户接管全部存量行**（注册事务内 `WHERE user_id IS NULL`）。**CSRF**：SameSite=Lax + 状态变更请求 Origin/Host 校验。**限流**：登录 10 次/分、注册 5 次/分（单进程内存，`ponytail:` 标注）。**BOSS 扩展**：`EXTENSION_TOKEN` 共享密钥只对 `/api/jd/from-boss`、`/by-url/summary` 生效（扩展拿不到 HttpOnly Cookie），落到首个用户。前端 `/login` 在 Layout 外，其余路由包进 `ProtectedLayout`；业务 401 → `auth:unauthorized` → 清 store + 回登录页。**没有找回密码**（未接 SMTP）。
+16. **用户账号系统（2026-10-18）** — 邮箱 + 密码 + **邀请码注册**（`INVITE_CODES` 逗号分隔，空 = 注册关闭）。**会话走 HttpOnly Cookie**（`rp_session`，SameSite=Lax，30 天；库里 `auth_sessions` 只存 token 的 sha256）—— 同源 SSE / 上传 / 裸 fetch 都自动带 Cookie，前端不用逐个加头；密码 stdlib `hashlib.scrypt`（未知邮箱也跑 dummy hash 防时序探测）。**数据隔离**：8 张根表加 `user_id`（resumes / jd_analyses / skills / jobs / questions / quiz_sessions / mock_interviews / feynman_topics），子表通过父记录继承；按 id 取改删统一 `owned_or_404`（404 不泄露存在性），列表/刷新显式按 user 过滤，**岗位刷新只删本人的缓存**；技能同名查重按用户。**首个注册用户接管全部存量行**（注册事务内 `WHERE user_id IS NULL`）。**CSRF**：SameSite=Lax + 状态变更请求 Origin/Host 校验。**限流**：登录 10 次/分、注册 5 次/分（单进程内存，`ponytail:` 标注）。**BOSS 扩展**：`EXTENSION_TOKEN` 共享密钥只对 `/api/jd/from-boss`、`/by-url/summary` 生效（扩展拿不到 HttpOnly Cookie），落到首个用户。前端 `/login` 在 Layout 外，其余路由包进 `ProtectedLayout`；业务 401 → `auth:unauthorized` → 清 store + 回登录页。**SMTP（2026-10-18）**：stdlib smtplib + `asyncio.to_thread`（不加依赖），`SMTP_HOST` 空 = 邮件功能关闭；**邮箱验证不挡登录**（邀请码阶段），未验证只在 Layout 顶部横幅提示；`auth_tokens` 存 token 的 sha256、一次性（验证 24h / 重置 1h），重置密码后踢掉该用户全部会话并顺带标记邮箱已验证；忘记密码对未知邮箱回同一句防枚举；前端 `/verify-email`、`/forgot-password`、`/reset-password` 三条公开路由。**AI 结果缓存与学习数据也上服务端（2026-10-18）**：`ai_cache`（讲解 / 线索 / 关键词 / JD 面试题，按用户隔离，前端 `localCache` 已改成异步服务端真源）、`skills.completed_units`（步骤勾选，unit_key 与笔记同一个锚）、`skill_notes.sticky`（漂浮便签，与 Cornell 同条不同字段）；问一问对话按用户存 localStorage（`chat_rooms__u{id}`，关掉再开不重跑开场）。
 17. **技能初测** — 一键摸底：技能卡片 / 工作台点「初测」→ `POST /api/quiz/assessment` **逐单元出题**（12 题 = 8 单选 + 4 多选；单元 = 图谱顶层节点，服务端把每题 `node_id` 盖成单元 id）→ 结果页「单元分」表（只统计本场作答，未测为 null）+ 本场答对率 + 回工作台。**不加表不加列**：技能归属从题目 `skill_ids[0]` 反推，单元分在 `GET /api/quiz/sessions/:id` 时用 `scoring.compute_scores` 现算。无图谱 409（不自动生成，A5）；全部单元 0 题 503 且不落库；某单元 0 题照常建场、该单元显示未测。随时可重测，历史 = `mode="assessment"` 的答题场次。**口径**：结果页只看本场，工作台/技能卡累计全部历史证据（更深子节点证据会覆盖顶层初测证据）
 
 ## 端口配置
@@ -45,7 +45,7 @@
 | Word | docx v9 | 简历导出 `.docx`（`core/services/docxService.ts`）。**动态 import，独立 chunk（391KB），只点导出时才拉**，不进主 bundle |
 | 状态管理 | Zustand v5 | 零 DOM 依赖 |
 | 数据库 | SQLite + aiosqlite | 异步，无需额外部署 |
-| 测试 | pytest + httpx + vitest + Playwright | 后端 244 / 前端 130 / E2E 14 |
+| 测试 | pytest + httpx + vitest + Playwright | 后端 267 / 前端 138 / E2E 14 |
 
 ## 架构
 
@@ -110,7 +110,7 @@
 │                                                                     │
 │  ┌─ main.py (FastAPI app, CORS, 路由挂载) ──────────────────────┐  │
 │  │  lifespan: init_db → yield                                    │  │
-│  │  挂载 11 个 router (共 73 个 endpoint):                       │  │
+│  │  挂载 11 个 router (共 82 个 endpoint):                       │  │
 │  │    /health            → health.py                             │  │
 │  │    /api/auth          → auth.py (register / login / logout / me)│  │
 │  │    /api/resumes       → resumes.py  (CRUD + PDF import)       │  │
@@ -254,7 +254,7 @@ frontend/
 │   ├── main.tsx              ← 入口
 │   └── index.css             ← Tailwind v4 全局样式
 │
-├── tests/                    ← 单元测试 (vitest, 17 个文件 / 119 用例)
+├── tests/                    ← 单元测试 (vitest, 19 个文件 / 138 用例)
 │   ├── api_client.test.ts / models.test.ts
 │   ├── resume_service.test.ts / docx_service.test.ts
 │   ├── resume_store.test.ts / skill_store.test.ts
@@ -274,7 +274,7 @@ frontend/
 
 ### API 路由总览
 
-**53 条路径 / 73 个 endpoint**（以实跑 `/openapi.json` 为准）。除 `/health` 与 `/api/auth/*` 外，全部要求登录（`rp_session` Cookie；`/api/jd/from-boss`、`/api/jd/by-url/summary` 额外接受 `X-Extension-Token`）。
+**59 条路径 / 82 个 endpoint**（以实跑 `/openapi.json` 为准）。除 `/health` 与 `/api/auth/*` 外，全部要求登录（`rp_session` Cookie；`/api/jd/from-boss`、`/api/jd/by-url/summary` 额外接受 `X-Extension-Token`）。
 
 ```
 GET    /health                          → 健康检查（公开）
@@ -283,7 +283,11 @@ GET    /health                          → 健康检查（公开）
 POST   /api/auth/register               → 邀请码注册（201 + Set-Cookie；首个用户接管存量数据）
 POST   /api/auth/login                  → 登录（200 + Set-Cookie；错邮箱/错密码同文案 401）
 POST   /api/auth/logout                 → 登出（204，删会话 + 清 Cookie）
-GET    /api/auth/me                     → 当前用户（无 Cookie 401）
+GET    /api/auth/me                     → 当前用户（含 email_verified；无 Cookie 401）
+POST   /api/auth/verify-email           → 邮箱验证 token 换已验证（204；一次性）
+POST   /api/auth/resend-verification    → 重发验证信（已登录；3 次/10 分钟；没配 SMTP 503）
+POST   /api/auth/forgot-password        → 忘记密码（未知邮箱也回同一句 200 防枚举）
+POST   /api/auth/reset-password         → 重置密码（204；踢掉该用户全部会话）
 
 # 简历
 POST   /api/resumes                     → 创建简历
@@ -333,6 +337,8 @@ PUT    /api/skills/:id/notes            → 覆盖某块内容的笔记（自动
 POST   /api/skills/:id/notes/chat       → 问一问（2026-10-10 取代复盘⑤）：每单元一条对话（SSE），
                                             messages: [] = 开场（先读一遍笔记，轻点评 + 指不足）
                                             不判分、不落库；语境每轮现拼（技能备注 + 这块图谱 + 最新笔记）
+GET    /api/skills/:id/progress         → 学习步骤完成勾选（{completed_units: [unit_key]}）
+PUT    /api/skills/:id/progress         → 勾选 / 取消 {unit_key, completed}，返回完整列表
 GET    /api/skills/:id/questions        → 面试题列表
 POST   /api/skills/:id/questions        → 添加面试题
 PUT    /api/skills/:id/questions/:qid   → 更新面试题
@@ -348,6 +354,9 @@ POST   /api/ai/skill-questions          → 技能面试题（JD 页点技术名
                                             按 required_level 定难度上限，6-8 题按 easy→medium→hard
                                             排序返回 {questions:[{question,difficulty,answer_hint}]}；
                                             走多 Agent 评审管线（2026-10-14 前是 learning-guide，产出学习路径）
+GET    /api/ai/cache?key=               → AI 结果缓存读取（按用户；{value: str|null}）
+PUT    /api/ai/cache                    → 写缓存 {key, value}（204；value >200KB 413）
+DELETE /api/ai/cache?key=               → 删缓存（204）
 
 # 岗位推荐
 GET    /api/jobs                        → 岗位推荐缓存列表（裸列表，含 posted_at）
@@ -423,15 +432,17 @@ PUT    /api/feynman/topics/:id/problems/:pid    → 标记解决 / 重开 {statu
 
 | 表 | 字段 | 说明 |
 |---|---|---|
-| **users** | id, email(unique, index), password_hash, created_at | 邮箱 + 密码（scrypt）。**首个注册用户接管账号系统上线前的存量行**（`user_id IS NULL`） |
+| **users** | id, email(unique, index), password_hash, email_verified_at(nullable), created_at | 邮箱 + 密码（scrypt）。**首个注册用户接管账号系统上线前的存量行**（`user_id IS NULL`）。`email_verified` 是模型 property（`email_verified_at is not None`），不落库 |
 | **auth_sessions** | id, user_id(index), token_hash(unique, index), expires_at, created_at | 服务端会话；库里只存 token 的 sha256，Cookie 是 `rp_session`（HttpOnly / SameSite=Lax / 30 天）。不建外键（SQLite ALTER 补不了，本阶段不做删号） |
+| **auth_tokens** | id, user_id(index), kind(verify/reset, index), token_hash(unique, index), expires_at, used_at(nullable), created_at | 邮箱验证 / 重置密码的一次性 token（同样只存 sha256）。同用户同 kind 只留最新一条；验证 24h / 重置 1h |
 | **resumes** | id, title, template_id, sections(JSON), target_company, target_position, created_at, updated_at, user_id | 简历主体。`sections` 里的 **`__order` 是保留键**（不是区块类型）：用户上/下移区块后的自定义顺序；后端把它当不透明 JSON 原样存取，只有前端 `resumeService.ts` 解释它 |
 | **templates** | id, name, description, structure(JSON), is_default, created_at | 3 套种子模板 |
 | **jd_analyses** | id, company, position, jd_text, tech_stack(JSON), analysis_result(JSON), resume_id(FK), created_at | JD 分析记录 |
-| **skills** | id, name, category, proficiency(0-100, **nullable; NULL=未验证**), source, notes, learned_at, created_at, learning_plan, knowledge_graph(JSON, **nullable; NULL=未生成图谱**) | 技能库。`has_graph` 是模型上的 property，只暴露布尔不给树。**`learning_plan` 由图谱切分得出**（steps 带 `node_ids` 指向顶层节点，每节点恰好被覆盖一次），无图谱时 `POST /learning-plan` 返回 409。**分数不落库**：`GET /graph` 时用 `services/scoring.py` 从答题记录现算（`scores: {节点id: {score, answered, own}}`，未测 null；`answered` 含子树、`own` 只数直接证据 —— **覆盖率用 own**）。列表接口再聚合一层 `graph_summary`（覆盖率/知识点数/层数/单元数/最低块）给卡片正面 |
+| **skills** | id, name, category, proficiency(0-100, **nullable; NULL=未验证**), source, notes, learned_at, created_at, learning_plan, knowledge_graph(JSON, **nullable; NULL=未生成图谱**), completed_units(JSON 数组文本, nullable) | 技能库。`has_graph` 是模型上的 property，只暴露布尔不给树。**`learning_plan` 由图谱切分得出**（steps 带 `node_ids` 指向顶层节点，每节点恰好被覆盖一次），无图谱时 `POST /learning-plan` 返回 409。**分数不落库**：`GET /graph` 时用 `services/scoring.py` 从答题记录现算（`scores: {节点id: {score, answered, own}}`，未测 null；`answered` 含子树、`own` 只数直接证据 —— **覆盖率用 own**）。列表接口再聚合一层 `graph_summary`（覆盖率/知识点数/层数/单元数/最低块）给卡片正面。`completed_units` = 学习步骤勾选状态（`unit_key` 数组，与笔记同一个锚） |
 | **learning_resources** | id, skill_id(FK), title, url, type, completed | 学习资源 |
 | **interview_questions** | id, skill_id(FK), question, answer, difficulty | 面试题 |
-| **skill_notes** | id, skill_id(FK, CASCADE), unit_key, cornell(JSON 文本), updated_at | Cornell 笔记原文。`unit_key` = 图谱节点 id 逗号连接（`"4,5"` 是了解档合并的单元），老计划退回 `"step{n}"` —— **不用步骤号**：重新切分会让旧笔记静默错位。同 (skill_id, unit_key) 只有一条，PUT 覆盖 |
+| **skill_notes** | id, skill_id(FK, CASCADE), unit_key, cornell(JSON 文本), sticky(文本, 默认空), updated_at | Cornell 笔记原文 + 漂浮便签。`unit_key` = 图谱节点 id 逗号连接（`"4,5"` 是了解档合并的单元），老计划退回 `"step{n}"` —— **不用步骤号**：重新切分会让旧笔记静默错位。同 (skill_id, unit_key) 只有一条，PUT 覆盖；请求里只传一个字段时服务端保留另一个 |
+| **ai_cache** | id, user_id(index), cache_key, value, updated_at | AI 结果缓存（讲解 / 线索 / 关键词 / JD 面试题），(user_id, cache_key) 唯一。前端 `core/services/localCache.ts` 已改成异步读它，localStorage 里的老键直接作废（AI 产物重生成即可） |
 | **jobs** | id, title, company, city, salary, experience, education, jd, url, posted_at(String(10), **nullable; NULL=日期未知**), created_at | 岗位推荐缓存（DeepSeek 联网搜索 + 代码校验）。`posted_at` 只在能解析出真实日期时写；30 天窗口靠它筛，日期未知的行用 `created_at` 当代理 |
 | **questions** | id, type(single_choice/multi_choice/essay), question_text, options(JSON), correct_answer, skill_ids(JSON), node_id(图谱节点 id，空=不计分), jd_analysis_id(FK, SET NULL), created_at | AI 生成的题目。**`skill_ids` 是数字 JSON 数组（`[1, 2]`，不带引号）**，按技能筛题用 `Question.skill_id_list`（Python 过滤）—— SQL `LIKE '%"1"%'` 永远匹配不到，曾经就这么写的、静默返回空 |
 | **quiz_sessions** | id, mode(practice/exam), question_ids(JSON), status(in_progress/completed), score, total_questions, correct_count, started_at, completed_at | 答题场次 |
@@ -565,7 +576,7 @@ require("fontkit").openSync("frontend/public/fonts/NotoSansSC-Regular.woff").has
 
 ## 测试体系
 
-详见 `tests/TEST_PLAN.md`。当前 **388 tests**（后端 244 + 前端 130 + E2E 14 ✅）。
+详见 `tests/TEST_PLAN.md`。当前 **419 tests**（后端 267 + 前端 138 + E2E 14 ✅）。
 
 **覆盖盲区**：见 `问题单.xlsx` 的 COV-x 行（原列在这里的 6 条已迁走，补上后记得改状态）。
 
@@ -632,8 +643,8 @@ curl -s http://localhost:8001/api/resumes | python -c "import json,sys; [print(r
 
 | 模块 | 进度 | 测试 |
 |------|------|------|
-| **后端 API** | 100% | 244/244 ✅ |
-| **前端 core 层** | 100% | 130/130 ✅ |
+| **后端 API** | 100% | 267/267 ✅ |
+| **前端 core 层** | 100% | 138/138 ✅ |
 | **前端 UI 层** | 100% | — |
 | **E2E 测试** | 部分 | 14/14 ✅（导航覆盖 6 页：简历 / JD / 技能库 / 费曼 / 题库 / 模拟面试 + 登录/注册/登出） |
 | **用户账号系统** | 100%（公网基础） | TC-AUTH-001..015 + TC-USER-001..015 ✅（无找回密码 / 邮箱验证） |
@@ -661,7 +672,7 @@ python issues.py update 25 --status 已修复 --commit 1c42309 --fixed 2026-10-1
 > Excel 由脚本读写；手工在 Excel 里改格式无妨，脚本以行/列为准。
 
 
-**📦 localStorage → 服务端迁移（2026-10-03 定 · ✅ 笔记部分已落地 / 缓存类仍留在浏览器）**
+**📦 localStorage → 服务端迁移（2026-10-03 定 · ✅ 2026-10-18 全部落地）**
 
 学习数据散在浏览器 localStorage 是早期图快的产物，挡住的是**三件事背后的同一件事**：
 
@@ -671,11 +682,16 @@ python issues.py update 25 --status 已修复 --commit 1c42309 --fixed 2026-10-1
 | 用户自输入知识点的语境拼接 | 笔记/边界不在服务端，prompt 拼不出上下文 | ⬜ 该功能本身还没做（见下「更正」） |
 | 技能仪表盘的证据聚合 | 笔记是最弱、但唯一免费的一条证据 | 🚧 表已就位，等 ⑥ |
 
-**只搬了 `cornell__{skillId}__step{n}`（笔记原文）到 `skill_notes` 表**，其余全部**判断为不必搬**：
+**2026-10-18 收尾：服务端现在是这些数据的真源**
 
-- `explain_topics__*` —— 原以为要搬，实际它是**单元概述返回的 AI 关键词缓存**（`cacheSet` 写的），不是用户输入；③ 之后深入讲解入口改用图谱子节点，它连入口都不是了，只剩步骤卡上的装饰标签。AI 产出的东西重生成即可，属于缓存。
-- `topic__*` / `explain__*` / `cornell_prompts__*` / `sticky__*` / `_pos` —— 纯 AI 缓存 / 浮窗位置，搬了只省 AI 调用，不改能做什么。
-- `hl__*`（划词高亮）—— 本来就不在范围。
+| 数据 | 落点 | 说明 |
+|---|---|---|
+| Cornell 笔记 | `skill_notes.cornell` | 2026-10-10 已搬 |
+| 漂浮便签 | `skill_notes.sticky` | 与 Cornell 同一条记录的不同字段，PUT 只传一个字段时保留另一个 |
+| 学习步骤勾选 | `skills.completed_units` | `unit_key` 数组，和笔记同一个锚；老 `learning_completed_*` 认领一次后删键 |
+| AI 讲解 / 线索提示 / 关键词 / JD 面试题 | `ai_cache` | 前端 `localCache` 改异步服务端真源；localStorage 老键直接作废（AI 重生成即可） |
+| 问一问对话 | localStorage `chat_rooms__u{userId}` | 明确留浏览器：不判分、不落库（结论 27）；关掉再开按用户读回，不再重跑开场 |
+| 漂浮便签位置 / active_topic / 划词高亮 | localStorage | 纯 UI 状态 / 不在范围 |
 
 > ⚠️ **更正**：本节原先写「必需：`explain_topics__`（用户自输入知识点）」，是把它当成了用户输入。它一直是 AI 输出。D8「用户自输入知识点」讲的**是一个还没做的功能**（没有任何 UI 能让用户输入知识点），不是待迁移的数据。别照 D8 去加 `user_topics` 列。
 
@@ -741,8 +757,8 @@ python issues.py update 25 --status 已修复 --commit 1c42309 --fixed 2026-10-1
 - `frontend/src/` — App.tsx (路由, 17 条) / main.tsx (入口；监听 `auth:unauthorized` → 回登录页)
 
 **测试**
-- `backend/tests/` — conftest + 17 个测试模块 (health/resumes/templates/skills/jd_analysis/jobs/feynman/feynman_problems/review_pipeline/ai_audit/knowledge_graph/scoring/quiz_sessions/assessment/mock_interview/ai_endpoints/test_skill_chat 的 TC-CHAT / TC-PLAN 系列)
-- `frontend/tests/` — 18 个 vitest 测试文件 (api_client/models/resume_service/resume_store/skill_store/job_store/feynman_store/chat_store/quiz_store/interview_store/auth_store/local_cache/highlights/knowledge_graph/score_map/elapsed_time/docx_service/onboarding)
+- `backend/tests/` — conftest + 21 个测试模块 (health/resumes/templates/skills/jd_analysis/jobs/feynman/feynman_problems/review_pipeline/ai_audit/knowledge_graph/scoring/quiz_sessions/assessment/mock_interview/ai_endpoints/auth（TC-AUTH）/user_isolation（TC-USER）/email_auth（TC-EMAIL）/user_storage（TC-STORE-USER）/test_skill_chat 的 TC-CHAT / TC-PLAN 系列)
+- `frontend/tests/` — 19 个 vitest 测试文件 (api_client/models/resume_service/resume_store/skill_store/job_store/feynman_store/chat_store/chat_persist/quiz_store/interview_store/auth_store/local_cache/highlights/knowledge_graph/score_map/elapsed_time/docx_service/onboarding)
 - `frontend/e2e/` — 6 个 Playwright 规范 (14 个 test；`fixtures.ts` 自动登录 + 独立 e2e.db)
 
 ## Docker 部署

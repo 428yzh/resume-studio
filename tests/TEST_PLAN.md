@@ -274,6 +274,33 @@ tests/
 - TC-USER-014: 岗位缓存按用户隔离；A 刷新不清 B 的缓存
 - TC-USER-015: bulk 导入的同名跳过也按用户判定
 
+### TC-EMAIL 系列（邮箱验证 / 找回密码，test_email_auth.py；SMTP 函数 monkeypatch 成捕获列表）
+- TC-EMAIL-001: 注册后发验证信（token 落 `auth_tokens`）
+- TC-EMAIL-002: 验证一次性 —— 第一次 200 置 `email_verified_at`，再用同 token 400
+- TC-EMAIL-003: 未配 SMTP → 不发信也不落 token，注册照常
+- TC-EMAIL-004: 过期验证 token → 400
+- TC-EMAIL-005: 重发验证信换新 token；已验证时幂等不重发
+- TC-EMAIL-006: 重发限流 3 次/10 分钟 → 429
+- TC-EMAIL-007: 未配 SMTP 时重发 → 503（明确报错，不静默）
+- TC-EMAIL-008: 忘记密码对未知邮箱同样 200 同文案，且不发信（防枚举）
+- TC-EMAIL-009: 忘记 → 重置全流程：旧密码 401 / 新密码 200 / 顺带标记邮箱已验证 / 同 token 再用 400
+- TC-EMAIL-010: 未配 SMTP 时忘记密码不发信不落 token
+- TC-EMAIL-011: 忘记密码限流 3 次/15 分钟 → 429
+- TC-EMAIL-012: 过期重置 token → 400
+- TC-EMAIL-013: 重置密码短于 8 位 → 422
+- TC-EMAIL-014: 假 token 验证 → 400；`/me` 回显 `email_verified`
+
+### TC-STORE-USER 系列（AI 缓存 / 步骤勾选 / 漂浮便签，test_user_storage.py）
+- TC-STORE-001: AI 缓存 PUT/GET 往返、同 key 覆盖
+- TC-STORE-002: 删缓存；删不存在的 key 不报错
+- TC-STORE-003: 缓存按用户隔离 —— 同 key 两人各一份，A 删不影响 B
+- TC-STORE-004: 缓存上限 —— value > 200KB → 413，key > 256 字符 → 422
+- TC-STORE-005: 步骤勾选 toggle 幂等；取消勾选从列表移除
+- TC-STORE-006: 跨用户改进度 → 404
+- TC-STORE-007: 库里 `completed_units` 是坏 JSON → 当空列表
+- TC-STORE-008: 便签与 Cornell 笔记同存互不覆盖；只存便签会建行且 cornell 为空串
+- TC-STORE-009: 跨用户读写笔记 → 404
+
 ## 前端测试用例
 
 ### TC-MODEL 系列
@@ -362,6 +389,7 @@ tests/
 - TC-STORE-AUTH-001: fetchMe 成功写入 user + initialized；401 置空也置 initialized；并发只发一次请求（StrictMode 双跑）
 - TC-STORE-AUTH-002: login / register 写入 user（register 带 invite_code）
 - TC-STORE-AUTH-003: logout 调端点、失败也清空 user（随后整页回 /login）
+- TC-STORE-AUTH-004: verifyEmail 成功后本地标记已验证；forgotPassword 返回服务端通用文案；resetPassword 发 token + 新密码
 
 ### TC-STORE 系列
 - TC-STORE-RESUME-001: ResumeStore 创建简历
@@ -404,11 +432,16 @@ tests/
 - TC-HL-003: 边界（空文本/未命中/空白过滤/开头结尾）
 - TC-HL-004: contentHighlightKey 缓存 key
 
-### TC-CACHE 系列（localStorage 缓存信封，local_cache.test.ts）
-- TC-CACHE-001: 存读往返；JD 技能题缓存键固定 `jd_questions__{tech}__{level}`（LearningPanel 与 JD 两页共用这一份，改名会丢老缓存）
-- TC-CACHE-002: 结构化值 JSON 来回仍是原对象；读不到返回 null
-- TC-CACHE-003: 旧格式（直接存原文）/ 非 JSON 内容 —— `cacheGet` 原样返回、`cacheGetJSON` 当没缓存
-- TC-CACHE-004: `hasQuestions` —— 空题列表 / 缺字段 / null / undefined 都算「没拿到题」（`{questions: []}` 是 200 空结果；当已加载会让缓存分支永久命中，再点也不调 AI）
+### TC-CACHE 系列（AI 结果缓存走服务端，local_cache.test.ts；2026-10-18 从 localStorage 迁 `ai_cache`）
+- TC-CACHE-001: `cacheGet` → `GET /api/ai/cache?key=`（URL 编码），`value: null` 原样返回；服务端不可达当没缓存、不抛
+- TC-CACHE-002: `cacheSet` → `PUT /api/ai/cache {key, value}`，写失败静默；`cacheDel` → DELETE
+- TC-CACHE-003: 结构化值 JSON 来回仍是原对象；坏 JSON 当没缓存
+- TC-CACHE-004: 键固定（`explain__{skillId}__step{n}` / `topic__…__{topic}` / `cornell_prompts__…` / `explain_topics__…` / `jd_questions__{tech}__{level}`，LearningPanel 与 JD 两页共用，改名会丢缓存）
+- TC-CACHE-005: `hasQuestions` —— 空题列表 / 缺字段 / null / undefined 都算「没拿到题」（`{questions: []}` 是 200 空结果；当已加载会让缓存分支永久命中，再点也不调 AI）
+
+### TC-CHAT-PERSIST 系列（问一问 localStorage，chat_persist.test.ts）
+- TC-CHAT-PERSIST-001: 按用户读回房间：`open` 不再请求 AI、不重跑开场（`chat_rooms__u{id}`）
+- TC-CHAT-PERSIST-002: 别的用户的房间不串进来
 
 ### TC-API 系列
 - TC-API-001: GET 请求处理
