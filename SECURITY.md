@@ -23,7 +23,7 @@
 - [ ] HTTPS 强制跳转
 - [ ] Content Security Policy
 - [ ] 数据备份策略
-- [ ] 日志脱敏
+- [x] 日志脱敏（`audit.py::sanitize_log`：email / 手机号 / 身份证 / API key / Bearer 写入前掩码；人名等自由文本不猜）
 
 ### API Key 管理
 

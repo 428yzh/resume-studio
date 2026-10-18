@@ -179,6 +179,7 @@ tests/
 - TC-AUDIT-004: 调用抛错 → status=error + error 落库
 - TC-AUDIT-005: 注入模式命中 → injection=1，内容仍被定界符包裹（数据化，不拦截）
 - TC-AUDIT-006: 流式调用消费完才打点，usage 取最后 chunk
+- TC-AUDIT-007: 落盘前脱敏邮箱 / 手机号 / 身份证 / API key / Bearer；`chars` 仍按原文长度算（空结果排查信号不被掩码带偏），且脱敏幂等
 
 ### TC-JOB 系列（岗位推荐 workflow，test_jobs.py；2026-10-15 重写）
 - TC-JOB-001: GET /api/jobs 无数据时返回空列表
