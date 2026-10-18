@@ -47,6 +47,35 @@ def detect_injection(text: str) -> bool:
     return any(p.search(text or "") for p in _INJECTION_PATTERNS)
 
 
+# ─── 日志脱敏（上线前要求；公网部署时日志里不该留用户 PII / 凭据） ──
+# 只挡「有固定形状」的敏感串。人名/公司名这类自由文本挡不住，也不该用正则猜
+# —— 那是 NLP 的活，猜错比不猜更糟。够用即可：日志是排查工具，不是数据仓库。
+_KEY_PATTERNS = [
+    re.compile(r"(?i)\bsk-[A-Za-z0-9_-]{16,}\b"),
+    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}"),
+    re.compile(r"(?i)\b(api[_-]?key|access[_-]?token|secret|password)\b\s*[:=]\s*[\"']?[^\s\"',;]{6,}"),
+]
+_EMAIL_RE = re.compile(r"([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})")
+_PHONE_RE = re.compile(r"(?<!\d)(?:\+?86[-\s]?)?(1[3-9]\d)\d{4}(\d{4})(?!\d)")
+_ID_RE = re.compile(r"(?<!\d)(\d{6})\d{8}(\d{3}[\dXx])(?!\d)")
+
+
+def sanitize_log(text: str) -> str:
+    """脱敏写入审计日志的自由文本：邮箱 / 手机号 / 身份证 / API key。
+
+    幂等：掩码后的串（`a***@x.com`、`138****1234`）不会被同一规则再次命中。
+    """
+    if not text:
+        return text
+    out = text
+    for p in _KEY_PATTERNS:
+        out = p.sub(lambda m: f"{m.group(1)}=***" if m.groups() else "***", out)
+    out = _EMAIL_RE.sub(r"\1***@\2", out)
+    out = _PHONE_RE.sub(r"\1****\2", out)
+    out = _ID_RE.sub(r"\1********\2", out)
+    return out
+
+
 def harden_messages(messages: list[dict]) -> tuple[list[dict], bool]:
     """拷贝并转换 messages（不改调用方对象）：
     system 末尾追加防注入声明；user 内容用 <user_input> 定界符包裹（spotlighting）。
@@ -78,8 +107,13 @@ def audit(
     response: str = "",
     error: str = "",
 ) -> None:
-    """写一条审计日志（单行 JSON）。任何失败只吞掉，审计不能影响主流程。"""
+    """写一条审计日志（单行 JSON）。任何失败只吞掉，审计不能影响主流程。
+
+    response / error 落盘前脱敏（见 sanitize_log）；chars 仍按原文长度算，
+    否则「正文为空」这类排查信号会被掩码长度带偏。
+    """
     try:
+        resp = response or ""
         logger.info(json.dumps({
             "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
             "feature": feature,
@@ -89,9 +123,9 @@ def audit(
             "completion_tokens": completion_tokens,
             "total_tokens": prompt_tokens + completion_tokens,
             "duration_ms": int(duration_ms),
-            "chars": len(response or ""),
-            "error": error or None,
-            "response": response or "",
+            "chars": len(resp),
+            "error": sanitize_log(error) or None,
+            "response": sanitize_log(resp),
         }, ensure_ascii=False))
     except Exception:
         pass

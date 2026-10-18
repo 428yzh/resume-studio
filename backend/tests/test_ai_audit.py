@@ -143,6 +143,25 @@ async def test_audit_duration_unit(audit_capture):
     assert audit_capture.records[-1]["duration_ms"] == 1200
 
 
+async def test_audit_sanitizes_pii(audit_capture):
+    """TC-AUDIT-007: 落盘前脱敏邮箱 / 手机号 / 身份证 / API key；chars 仍按原文长度算"""
+    from app.services.audit import audit, sanitize_log
+
+    raw = "张三 13812345678 zhangsan@example.com 110101199001011234 sk-abcdefghijklmnopqrstuvwxyz api_key=abcdef123456"
+    audit("unit_test", status="ok", response=raw, error="Bearer abcdefghijklmnop")
+
+    record = audit_capture.records[-1]
+    for secret in ("13812345678", "zhangsan@", "110101199001011234", "abcdefghijklmnopqrstuvwxyz", "abcdef123456"):
+        assert secret not in record["response"]
+    assert "138****5678" in record["response"]
+    assert "z***@example.com" in record["response"]
+    assert record["error"] == "***"
+    assert record["chars"] == len(raw)  # 空结果排查信号不能被掩码长度带偏
+
+    # 幂等：掩码后的文本再脱敏不会继续变形
+    assert sanitize_log(sanitize_log(raw)) == sanitize_log(raw)
+
+
 async def test_audit_error(fake_client, audit_capture):
     fake_client.chat.completions.error = RuntimeError("boom")
     # 直接走补丁后的入口（调用方自身的 try/except 不属于审计职责）
