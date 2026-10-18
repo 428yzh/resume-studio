@@ -57,7 +57,11 @@ interface SkillState {
   fetchGraph: (skillId: number) => Promise<KnowledgeGraph | null>;
   generateGraph: (skillId: number) => Promise<void>;
   fetchNotes: (skillId: number) => Promise<SkillNote[]>;
-  saveNote: (skillId: number, unitKey: string, cornell: string) => Promise<void>;
+  /** 只传要改的字段：Cornell 与便签各存各的，不会互相覆盖 */
+  saveNote: (skillId: number, unitKey: string, patch: { cornell?: string; sticky?: string }) => Promise<void>;
+  /** 学习步骤完成勾选（服务端按 unit_key 存，和笔记同一个归属锚） */
+  fetchProgress: (skillId: number) => Promise<string[]>;
+  setUnitProgress: (skillId: number, unitKey: string, completed: boolean) => Promise<string[]>;
 }
 
 export const useSkillStore = create<SkillState>((set) => ({
@@ -345,13 +349,34 @@ export const useSkillStore = create<SkillState>((set) => ({
     }
   },
 
-  saveNote: async (skillId: number, unitKey: string, cornell: string) => {
-    // PUT 覆盖：自动保存每次覆盖前一版，同一块内容只留一条
-    const saved = await api.put<SkillNote>(`/api/skills/${skillId}/notes`, { unit_key: unitKey, cornell });
+  saveNote: async (skillId: number, unitKey: string, patch: { cornell?: string; sticky?: string }) => {
+    // PUT 覆盖：自动保存每次覆盖前一版，同一块内容只留一条。
+    // 只传 patch 里的字段，服务端保留另一字段（只改便签不会把 Cornell 冲成空）
+    const saved = await api.put<SkillNote>(`/api/skills/${skillId}/notes`, {
+      unit_key: unitKey, ...patch,
+    });
     // 本地补上，省一次全量刷新（步骤环的分数直接读这个数组）
     set((s) => ({
       notes: [...s.notes.filter((n) => n.unit_key !== unitKey), saved],
       notesSkillId: skillId,
     }));
+  },
+
+  fetchProgress: async (skillId: number) => {
+    try {
+      const data = await api.get<{ completed_units: string[] }>(`/api/skills/${skillId}/progress`);
+      return data.completed_units ?? [];
+    } catch (e) {
+      set({ error: (e as Error).message });
+      return [];
+    }
+  },
+
+  setUnitProgress: async (skillId: number, unitKey: string, completed: boolean) => {
+    // 失败不吞：调用方要能区分「空列表」和「没写成」，否则会把勾选全清掉
+    const data = await api.put<{ completed_units: string[] }>(`/api/skills/${skillId}/progress`, {
+      unit_key: unitKey, completed,
+    });
+    return data.completed_units ?? [];
   },
 }));

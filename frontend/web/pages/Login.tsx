@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuthStore } from "@core/stores/authStore";
 import LoadingDots from "@web/components/LoadingDots";
 
@@ -98,13 +98,30 @@ export default function Login() {
           </button>
         </form>
 
-        <button
-          type="button"
-          onClick={() => { setMode(isRegister ? "login" : "register"); setError(""); }}
-          className="mt-4 w-full text-sm text-blue hover:underline"
-        >
-          {isRegister ? "已有账号？去登录" : "有邀请码？注册新账号"}
-        </button>
+        <div className="mt-4 flex items-center justify-between text-sm">
+          {isRegister ? (
+            <button
+              type="button"
+              onClick={() => { setMode("login"); setError(""); }}
+              className="text-blue hover:underline"
+            >
+              已有账号？去登录
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => { setMode("register"); setError(""); }}
+                className="text-blue hover:underline"
+              >
+                有邀请码？注册新账号
+              </button>
+              <Link to="/forgot-password" className="text-muted hover:text-blue hover:underline">
+                忘记密码？
+              </Link>
+            </>
+          )}
+        </div>
       </div>
     </div>
   );

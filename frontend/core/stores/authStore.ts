@@ -4,6 +4,8 @@ import { api, ApiError } from "@core/api/client";
 export interface AuthUser {
   id: number;
   email: string;
+  /** 邮箱验证状态。邀请码阶段不挡登录，只影响横幅提示和找回密码的可靠性 */
+  email_verified: boolean;
   created_at?: string | null;
 }
 
@@ -18,6 +20,10 @@ interface AuthState {
   register: (email: string, password: string, inviteCode: string) => Promise<void>;
   logout: () => Promise<void>;
   clear: () => void;
+  verifyEmail: (token: string) => Promise<void>;
+  resendVerification: () => Promise<void>;
+  forgotPassword: (email: string) => Promise<string>;
+  resetPassword: (token: string, password: string) => Promise<void>;
 }
 
 export const useAuthStore = create<AuthState>((set, get) => ({
@@ -67,4 +73,22 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   clear: () => set({ user: null }),
+
+  verifyEmail: async (token) => {
+    await api.post("/api/auth/verify-email", { token });
+    set((s) => (s.user ? { user: { ...s.user, email_verified: true } } : {}));
+  },
+
+  resendVerification: async () => {
+    await api.post("/api/auth/resend-verification");
+  },
+
+  forgotPassword: async (email) => {
+    const data = await api.post<{ message: string }>("/api/auth/forgot-password", { email });
+    return data.message;
+  },
+
+  resetPassword: async (token, password) => {
+    await api.post("/api/auth/reset-password", { token, password });
+  },
 }));

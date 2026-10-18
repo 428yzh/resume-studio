@@ -2,6 +2,9 @@ import { lazy } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 import ProtectedLayout from "@web/components/ProtectedLayout";
 import Login from "@web/pages/Login";
+import ForgotPassword from "@web/pages/ForgotPassword";
+import ResetPassword from "@web/pages/ResetPassword";
+import VerifyEmail from "@web/pages/VerifyEmail";
 
 // 路由级懒加载：首屏只拉 Layout + 当前页，PDF/docx 这些重依赖跟着页面走
 const ResumeEditor = lazy(() => import("@web/pages/ResumeEditor"));
@@ -23,6 +26,9 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<Login />} />
+      <Route path="/forgot-password" element={<ForgotPassword />} />
+      <Route path="/reset-password" element={<ResetPassword />} />
+      <Route path="/verify-email" element={<VerifyEmail />} />
       <Route element={<ProtectedLayout />}>
         <Route path="/" element={<Navigate to="/resumes" replace />} />
         <Route path="/resumes" element={<ResumeList />} />

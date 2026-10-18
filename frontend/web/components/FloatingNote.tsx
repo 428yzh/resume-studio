@@ -1,20 +1,22 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 
 interface FloatingNoteProps {
-  /** Storage key for localStorage */
-  storageKey: string;
+  /** 便签正文（来自服务端 `skill_notes.sticky`） */
+  initialText: string;
+  /** 防抖后回写服务端；父组件同时更新自己的 sticky 状态 */
+  onSave: (text: string) => void;
+  /** 位置仍存本地：这是纯 UI 状态，不属于用户内容 */
+  posKey: string;
   /** Close handler */
   onClose: () => void;
 }
 
 /** 可拖动的漂浮便签 — 随手记录技术名词和笔记 */
-export default function FloatingNote({ storageKey, onClose }: FloatingNoteProps) {
-  const [text, setText] = useState(() => {
-    try { return localStorage.getItem(storageKey) || ""; } catch { return ""; }
-  });
+export default function FloatingNote({ initialText, onSave, posKey, onClose }: FloatingNoteProps) {
+  const [text, setText] = useState(initialText);
   const [pos, setPos] = useState(() => {
     try {
-      const saved = localStorage.getItem(`${storageKey}_pos`);
+      const saved = localStorage.getItem(`${posKey}_pos`);
       if (saved) return JSON.parse(saved) as { x: number; y: number };
     } catch { /* ignore */ }
     return { x: Math.max(0, (typeof window !== "undefined" ? window.innerWidth - 340 : 400)), y: 120 };
@@ -24,18 +26,19 @@ export default function FloatingNote({ storageKey, onClose }: FloatingNoteProps)
   const posRef = useRef(pos);
   posRef.current = pos;
 
+  // 面板切到别的单元时正文跟着换（同一单元的重渲染不动它，避免打字被打断）
+  useEffect(() => { setText(initialText); }, [initialText, posKey]);
+
   // Auto-save text with debounce
   useEffect(() => {
-    const timer = setTimeout(() => {
-      try { localStorage.setItem(storageKey, text); } catch { /* ignore */ }
-    }, 300);
+    const timer = setTimeout(() => onSave(text), 400);
     return () => clearTimeout(timer);
-  }, [text, storageKey]);
+  }, [text, onSave]);
 
   // Save position to localStorage
   const savePos = useCallback((p: { x: number; y: number }) => {
-    try { localStorage.setItem(`${storageKey}_pos`, JSON.stringify(p)); } catch { /* ignore */ }
-  }, [storageKey]);
+    try { localStorage.setItem(`${posKey}_pos`, JSON.stringify(p)); } catch { /* ignore */ }
+  }, [posKey]);
 
   const handleMouseDown = useCallback((e: React.MouseEvent) => {
     dragging.current = true;

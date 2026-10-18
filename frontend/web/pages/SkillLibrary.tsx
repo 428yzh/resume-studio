@@ -17,6 +17,7 @@ import AIErrorBox from "@web/components/AIErrorBox";
 import ElapsedTime from "@web/components/ElapsedTime";
 import LoadingDots from "@web/components/LoadingDots";
 import { isUnavailable, hasUnavailableField } from "@core/services/aiDegrade";
+import { cacheGetJSON, topicsCacheKey } from "@core/services/localCache";
 import { useEntrance, entrance } from "@web/hooks/useEntrance";
 
 function EditSkillModal({
@@ -260,7 +261,7 @@ function SkillCard({ skill, expanded, delay, generatingGraph, assessing, assessE
 
 export default function SkillLibrary() {
   const navigate = useNavigate();
-  const { skills, resources, questions, learningPlan, loadingPlan, planStartedAt, loading, error, fetchSkills, addSkill, updateSkill, deleteSkill, fetchResources, addResource, updateResource, deleteResource, fetchQuestions, addQuestion, updateQuestion, deleteQuestion, fetchLearningPlan, generateLearningPlan, knowledgeGraph, graphSkillId, fetchGraph, generateGraph, notes, fetchNotes } = useSkillStore();
+  const { skills, resources, questions, learningPlan, learningPlanSkillId, loadingPlan, planStartedAt, loading, error, fetchSkills, addSkill, updateSkill, deleteSkill, fetchResources, addResource, updateResource, deleteResource, fetchQuestions, addQuestion, updateQuestion, deleteQuestion, fetchLearningPlan, generateLearningPlan, knowledgeGraph, graphSkillId, fetchGraph, generateGraph, notes, fetchNotes, fetchProgress, setUnitProgress } = useSkillStore();
   const [activeCategory, setActiveCategory] = useState("全部");
   const [showForm, setShowForm] = useState(false);
   const [editingSkill, setEditingSkill] = useState<Skill | null>(null);
@@ -300,6 +301,7 @@ export default function SkillLibrary() {
     block: GraphNode[];
   } | null>(null);
   const [completedSteps, setCompletedSteps] = useState<Record<number, Record<number, boolean>>>({});
+  const [stepKeywords, setStepKeywords] = useState<Record<string, string[]>>({});
   const [stepScores, setStepScores] = useState<Record<number, Record<number, number>>>({});
   const [refreshKey, setRefreshKey] = useState(0);
   const { mounted } = useEntrance();
@@ -323,6 +325,55 @@ export default function SkillLibrary() {
     })();
     return () => { alive = false; };
   }, [learningPlan, expandedSkill, fetchNotes]);
+
+  /* 学习步骤完成勾选：服务端按 unit_key 存（和图谱节点同一个锚）。
+     浏览器里的老 learning_completed_* 认领一次后删键。 */
+  useEffect(() => {
+    if (!expandedSkill || !learningPlan || learningPlanSkillId !== expandedSkill) return;
+    let alive = true;
+    (async () => {
+      let units = await fetchProgress(expandedSkill);
+      if (!alive) return;
+      try {
+        const raw = localStorage.getItem(`learning_completed_${expandedSkill}`);
+        if (raw) {
+          const legacy = JSON.parse(raw) as Record<string, boolean>;
+          for (const s of learningPlan.steps) {
+            const uk = unitKeyOf(s);
+            if (legacy[String(s.step)] && !units.includes(uk)) {
+              units = await setUnitProgress(expandedSkill, uk, true);
+              if (!alive) return;
+            }
+          }
+          localStorage.removeItem(`learning_completed_${expandedSkill}`);
+        }
+      } catch { /* 坏格式就扔掉 */ }
+      if (!alive) return;
+      const map: Record<number, boolean> = {};
+      learningPlan.steps.forEach((s) => { map[s.step] = units.includes(unitKeyOf(s)); });
+      setCompletedSteps((prev) => ({ ...prev, [expandedSkill]: map }));
+    })();
+    return () => { alive = false; };
+  }, [expandedSkill, learningPlan, learningPlanSkillId, fetchProgress, setUnitProgress]);
+
+  /* 步骤卡上的知识点标签：单元概述生成时缓存在服务端，并行取回来展示 */
+  useEffect(() => {
+    if (!expandedSkill || !learningPlan || learningPlanSkillId !== expandedSkill) return;
+    let alive = true;
+    (async () => {
+      const entries = await Promise.all(learningPlan.steps.map(async (s) => {
+        const kws = await cacheGetJSON<string[]>(topicsCacheKey(expandedSkill, s.step));
+        return [`${expandedSkill}-${s.step}`, Array.isArray(kws) ? kws : []] as const;
+      }));
+      if (!alive) return;
+      setStepKeywords((prev) => {
+        const next = { ...prev };
+        entries.forEach(([k, v]) => { next[k] = v; });
+        return next;
+      });
+    })();
+    return () => { alive = false; };
+  }, [expandedSkill, learningPlan, learningPlanSkillId]);
 
   const filteredSkills = activeCategory === "全部"
     ? skills
@@ -384,22 +435,22 @@ export default function SkillLibrary() {
       }));
     }
 
-    setCompletedSteps((prev) => {
-      const updated = {
-        ...prev,
-        [skillId]: { ...prev[skillId], [step]: newDone },
-      };
-      try {
-        localStorage.setItem(
-          `learning_completed_${skillId}`,
-          JSON.stringify(updated[skillId])
-        );
-      } catch {
-        // ignore
-      }
-      return updated;
-    });
-  }, [completedSteps]);
+    setCompletedSteps((prev) => ({
+      ...prev,
+      [skillId]: { ...prev[skillId], [step]: newDone },
+    }));
+
+    // 勾选状态存服务端：换设备也还在。unit_key 跟笔记同一个归属锚
+    const stepObj = useSkillStore.getState().learningPlan?.steps.find((s) => s.step === step);
+    const unitKey = stepObj ? unitKeyOf(stepObj) : `step${step}`;
+    void setUnitProgress(skillId, unitKey, newDone).then((units) => {
+      const plan = useSkillStore.getState().learningPlan;
+      if (!plan) return;
+      const map: Record<number, boolean> = {};
+      plan.steps.forEach((s) => { map[s.step] = units.includes(unitKeyOf(s)); });
+      setCompletedSteps((prev) => ({ ...prev, [skillId]: map }));
+    }).catch(() => { /* 保存失败保留乐观状态，下次勾选再存 */ });
+  }, [completedSteps, setUnitProgress]);
 
   const handleAddResourceFromTopic = async (skillId: number, title: string, url?: string) => {
     await addResource(skillId, { title, url: url || "", type: "article" });
@@ -457,18 +508,7 @@ export default function SkillLibrary() {
     fetchQuestions(skillId);
     fetchLearningPlan(skillId);
     fetchGraph(skillId);
-    // Load step completion from localStorage
-    try {
-      const saved = localStorage.getItem(`learning_completed_${skillId}`);
-      if (saved) {
-        setCompletedSteps((prev) => ({
-          ...prev,
-          [skillId]: JSON.parse(saved),
-        }));
-      }
-    } catch {
-      // ignore
-    }
+    // 勾选状态等 learningPlan 回来后由上面的 effect 从服务端拉（需要 unit_key 映射）
     // Fetch related quiz questions
     try {
       const { api } = await import("@core/api/client");
@@ -1103,16 +1143,8 @@ export default function SkillLibrary() {
                                               {step.description}
                                             </p>
                                             {(() => {
-                                              // 知识点标签来自单元阐述生成的关键词缓存（explain_topics__ 键，cacheSet 包装为 {value, cached_at}），生成后才展示
-                                              let kws: string[] = [];
-                                              try {
-                                                const raw = localStorage.getItem(`explain_topics__${skill.id}__step${step.step}`);
-                                                if (raw) {
-                                                  const parsed = JSON.parse(raw);
-                                                  const arr = parsed && typeof parsed === "object" && "value" in parsed ? parsed.value : parsed;
-                                                  if (Array.isArray(arr)) kws = arr;
-                                                }
-                                              } catch { /* ignore */ }
+                                              // 知识点标签来自单元概述生成时缓存的关键词（服务端 ai_cache），生成后才展示
+                                              const kws = stepKeywords[`${skill.id}-${step.step}`] ?? [];
                                               if (kws.length === 0) return null;
                                               return (
                                                 <div className="flex flex-wrap gap-1.5 mt-2">

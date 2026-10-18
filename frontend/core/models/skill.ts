@@ -98,7 +98,14 @@ export interface SkillNote {
   unit_key: string;
   /** JSON {cues, notes, summary}，原样存取 */
   cornell: string;
+  /** 漂浮便签原文（「随手记」），和 Cornell 同一条记录、各自字段 */
+  sticky?: string;
   updated_at?: string;
+}
+
+/** 某块内容的漂浮便签。没有这条笔记 / 没写过便签都返回空串 */
+export function findSticky(notes: SkillNote[], unitKey: string): string {
+  return notes.find((n) => n.unit_key === unitKey)?.sticky || "";
 }
 
 /** 这条笔记挂在哪一块图谱上：节点 id 逗号连接（了解档一个单元会合并顶层节点 → "4,5"）。

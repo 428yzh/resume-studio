@@ -1,27 +1,67 @@
-import { describe, it, expect, beforeEach } from "vitest";
-import { cacheGet, cacheSet, cacheGetJSON, questionsCacheKey, hasQuestions } from "../core/services/localCache";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 
-describe("TC-CACHE: localStorage 缓存信封", () => {
-  beforeEach(() => localStorage.clear());
+vi.mock("../core/api/client", () => ({
+  api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), del: vi.fn() },
+}));
 
-  it("存读往返；键固定（JD 技能题缓存键别改名，老缓存认它）", () => {
-    const key = questionsCacheKey("React", "熟悉");
-    expect(key).toBe("jd_questions__React__熟悉");
+import { api } from "../core/api/client";
+import {
+  cacheGet, cacheSet, cacheDel, cacheGetJSON,
+  explainCacheKey, topicCacheKey, promptsCacheKey, topicsCacheKey,
+  questionsCacheKey, hasQuestions,
+} from "../core/services/localCache";
 
-    cacheSet(key, "hello");
-    expect(cacheGet(key)).toBe("hello");
+const mockGet = api.get as ReturnType<typeof vi.fn>;
+const mockPut = api.put as ReturnType<typeof vi.fn>;
+const mockDel = api.del as ReturnType<typeof vi.fn>;
+
+beforeEach(() => vi.clearAllMocks());
+
+describe("TC-CACHE: 服务端 AI 结果缓存", () => {
+  it("cacheGet 读服务端并按 URL 编码 key；null 原样返回", async () => {
+    mockGet.mockResolvedValue({ value: "讲解正文" });
+    expect(await cacheGet("explain__1__step2")).toBe("讲解正文");
+    expect(mockGet).toHaveBeenCalledWith("/api/ai/cache?key=explain__1__step2");
+
+    mockGet.mockResolvedValue({ value: null });
+    expect(await cacheGet("missing")).toBeNull();
   });
 
-  it("结构化值来回一趟仍是原对象；读不到返回 null", () => {
-    cacheSet("k", JSON.stringify({ questions: [{ question: "Q" }] }));
-    expect(cacheGetJSON<{ questions: { question: string }[] }>("k")).toEqual({ questions: [{ question: "Q" }] });
-    expect(cacheGetJSON("缺失的键")).toBeNull();
+  it("服务端不可达：当没缓存，不抛", async () => {
+    mockGet.mockRejectedValue(new Error("network"));
+    expect(await cacheGet("k")).toBeNull();
   });
 
-  it("旧格式（直接存原文）与非 JSON 内容：cacheGet 原样返回，cacheGetJSON 当没缓存", () => {
-    localStorage.setItem("legacy", "纯文本");
-    expect(cacheGet("legacy")).toBe("纯文本");
-    expect(cacheGetJSON("legacy")).toBeNull();
+  it("cacheSet PUT {key, value}；写失败静默", async () => {
+    mockPut.mockResolvedValue(undefined);
+    await cacheSet("k", "v");
+    expect(mockPut).toHaveBeenCalledWith("/api/ai/cache", { key: "k", value: "v" });
+
+    mockPut.mockRejectedValue(new Error("413"));
+    await expect(cacheSet("k", "v")).resolves.toBeUndefined();
+  });
+
+  it("cacheDel 调 DELETE", async () => {
+    mockDel.mockResolvedValue(undefined);
+    await cacheDel("k");
+    expect(mockDel).toHaveBeenCalledWith("/api/ai/cache?key=k");
+  });
+
+  it("结构化值来回一趟仍是原对象；坏 JSON 当没缓存", async () => {
+    mockGet.mockResolvedValue({ value: JSON.stringify({ questions: [{ question: "Q" }] }) });
+    expect(await cacheGetJSON<{ questions: { question: string }[] }>("k"))
+      .toEqual({ questions: [{ question: "Q" }] });
+
+    mockGet.mockResolvedValue({ value: "not-json" });
+    expect(await cacheGetJSON("k")).toBeNull();
+  });
+
+  it("键固定（前后端共用这套名字，别改名）", () => {
+    expect(explainCacheKey(3, 2)).toBe("explain__3__step2");
+    expect(topicCacheKey(3, 2, "闭包")).toBe("topic__3__step2__闭包");
+    expect(promptsCacheKey(3, 2)).toBe("cornell_prompts__3__step2");
+    expect(topicsCacheKey(3, 2)).toBe("explain_topics__3__step2");
+    expect(questionsCacheKey("React", "熟悉")).toBe("jd_questions__React__熟悉");
   });
 
   it("hasQuestions：空题列表不算「已加载」—— 否则缓存分支永久命中，再点也不再调 AI", () => {

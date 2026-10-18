@@ -197,8 +197,9 @@ export default function JDAnalysis() {
   }, [inputMode, handlePaste]);
 
   const handleLoadQuestions = async (techName: string, category: string, requiredLevel: string = "了解") => {
-    // 已有内容（内存或 localStorage）直接展开，不再调 AI（空题列表不算已加载）
-    const cached = skillQuestions[techName] ?? cacheGetJSON<SkillQuestions>(questionsCacheKey(techName, requiredLevel));
+    // 已有内容（内存或服务端缓存）直接展开，不再调 AI（空题列表不算已加载）
+    const cached = skillQuestions[techName]
+      ?? await cacheGetJSON<SkillQuestions>(questionsCacheKey(techName, requiredLevel));
     if (cached && hasQuestions(cached) && !hasUnavailableField(cached)) {
       if (!skillQuestions[techName]) setSkillQuestions((prev) => ({ ...prev, [techName]: cached }));
       setActiveTech(activeTech === techName ? null : techName);
@@ -224,7 +225,7 @@ export default function JDAnalysis() {
           setQuestionsErrors((prev) => ({ ...prev, [techName]: "没生成出题目，请重试" }));
         } else {
           setSkillQuestions((prev) => ({ ...prev, [techName]: data }));
-          cacheSet(questionsCacheKey(techName, requiredLevel), JSON.stringify(data));
+          void cacheSet(questionsCacheKey(techName, requiredLevel), JSON.stringify(data));
         }
       } else {
         setQuestionsErrors((prev) => ({ ...prev, [techName]: "加载失败，请稍后重试" }));

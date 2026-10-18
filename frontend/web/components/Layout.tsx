@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import type { ReactNode } from "react";
 import AppTour from "@web/components/AppTour";
@@ -19,6 +20,18 @@ export default function Layout({ children }: { children: ReactNode }) {
   const feynmanOpen = pathname.startsWith("/feynman");
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
+  const resendVerification = useAuthStore((s) => s.resendVerification);
+  const [resend, setResend] = useState<{ state: "idle" | "sending" | "sent" | "error"; message?: string }>({ state: "idle" });
+
+  const handleResend = async () => {
+    setResend({ state: "sending" });
+    try {
+      await resendVerification();
+      setResend({ state: "sent" });
+    } catch (e) {
+      setResend({ state: "error", message: (e as Error).message });
+    }
+  };
 
   return (
     <div className="min-h-screen bg-surface">
@@ -64,6 +77,32 @@ export default function Layout({ children }: { children: ReactNode }) {
           )}
         </div>
       </header>
+
+      {/* 邮箱未验证横幅：邀请码阶段不挡使用，只提示找回密码不可靠 */}
+      {user && !user.email_verified && (
+        <div className="bg-amber/10 border-b border-hairline">
+          <div className="max-w-7xl mx-auto px-6 py-2 flex items-center gap-3 text-xs">
+            <span className="font-semibold text-amber shrink-0">邮箱未验证</span>
+            <span className="text-slate flex-1 truncate">验证后忘记密码才能收到重置链接（不影响当前使用）。</span>
+            {resend.state === "sent" ? (
+              <span className="text-green shrink-0">验证邮件已发送</span>
+            ) : (
+              <button
+                onClick={handleResend}
+                disabled={resend.state === "sending"}
+                className="shrink-0 border border-hairline rounded-full px-3 py-1 font-medium text-slate hover:text-ink disabled:opacity-50"
+              >
+                {resend.state === "sending" ? "发送中…" : "重发验证邮件"}
+              </button>
+            )}
+            {resend.state === "error" && (
+              <span className="text-red-600 shrink-0 max-w-[260px] truncate" title={resend.message}>
+                {resend.message}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Main content */}
       <main className="max-w-7xl mx-auto px-6 py-6">

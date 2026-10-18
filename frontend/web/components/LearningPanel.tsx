@@ -6,10 +6,13 @@ import MarkdownContent from "./MarkdownContent";
 import { contentHighlightKey } from "@core/services/highlights";
 import { isUnavailable } from "@core/services/aiDegrade";
 import { findCornell, loadCornellFromStorage } from "@core/services/scoring";
-import { cacheGet, cacheSet } from "@core/services/localCache";
+import {
+  cacheGet, cacheSet, cacheDel, cacheGetJSON,
+  explainCacheKey, topicCacheKey, promptsCacheKey, topicsCacheKey,
+} from "@core/services/localCache";
 import { useSkillStore } from "@core/stores/skillStore";
 import { useChatStore, chatRoomKey } from "@core/stores/chatStore";
-import { type GraphNode } from "@core/models/skill";
+import { type GraphNode, findSticky } from "@core/models/skill";
 import AIErrorBox from "./AIErrorBox";
 import LoadingDots from "./LoadingDots";
 import ElapsedTime from "./ElapsedTime";
@@ -65,20 +68,12 @@ function extractLinks(md: string): { text: string; url: string }[] {
 /* 后端异常时返回 200 + 降级文案，用共享助手识别并转入错误态 */
 const TOPIC_UNAVAILABLE = "AI 暂不可用，请稍后再试。";
 
-function explainKey(skillId: number, stepNum: number) {
-  return `explain__${skillId}__step${stepNum}`;
-}
-function topicKey(skillId: number, stepNum: number, topic: string) {
-  return `topic__${skillId}__step${stepNum}__${topic}`;
-}
-function promptsKey(skillId: number, stepNum: number) {
-  return `cornell_prompts__${skillId}__step${stepNum}`;
-}
 function activeTopicKey(skillId: number, stepNum: number) {
   return `active_topic__${skillId}__step${stepNum}`;
 }
-function topicsKey(skillId: number, stepNum: number) {
-  return `explain_topics__${skillId}__step${stepNum}`;
+/* 老便签存在浏览器里（搬服务端之前）。只在服务端没有时认领一次，认领后删本地 */
+function legacyStickyKey(skillId: number, stepNum: number) {
+  return `sticky__${skillId}__step${stepNum}`;
 }
 
 /* ─── Easing constants ─── */
@@ -135,7 +130,8 @@ export default function LearningPanel({
   /* ── Floating note ── */
   const [showFloatingNote, setShowFloatingNote] = useState(false);
   const [brushMode, setBrushMode] = useState(false);
-  const stickyKey = `sticky__${skillId}__step${step.stepNumber}`;
+  const [sticky, setSticky] = useState("");
+  const stickyPosKey = `sticky__${skillId}__step${step.stepNumber}`;
 
   /* ── UI ── */
   const [previewMode, setPreviewMode] = useState(false);
@@ -150,10 +146,10 @@ export default function LearningPanel({
   const dragStartWidth = useRef(520);
 
   /* ── Keys ── */
-  const eKey = useMemo(() => explainKey(skillId, step.stepNumber), [skillId, step.stepNumber]);
-  const pKey = useMemo(() => promptsKey(skillId, step.stepNumber), [skillId, step.stepNumber]);
+  const eKey = useMemo(() => explainCacheKey(skillId, step.stepNumber), [skillId, step.stepNumber]);
+  const pKey = useMemo(() => promptsCacheKey(skillId, step.stepNumber), [skillId, step.stepNumber]);
   const aKey = useMemo(() => activeTopicKey(skillId, step.stepNumber), [skillId, step.stepNumber]);
-  const tkKey = useMemo(() => topicsKey(skillId, step.stepNumber), [skillId, step.stepNumber]);
+  const tkKey = useMemo(() => topicsCacheKey(skillId, step.stepNumber), [skillId, step.stepNumber]);
 
   /* 笔记挂在哪一块：有图谱就按节点 id，老计划退回步骤号。跟后端 unit_key 同一个约定 */
   const unitKey = useMemo(
@@ -167,7 +163,15 @@ export default function LearningPanel({
   // 笔记存服务端（不再进 localStorage）：留在浏览器里，服务端拿不到原文，问一问（结论 5）就无从谈起
   const saveCornell = useCallback((data: CornellData) => {
     // 返回 promise：问一问发起前要先 flush —— 自动保存有 400ms 防抖，刚敲完就问会读到上一版
-    return saveNote(skillId, unitKey, JSON.stringify(data)).catch(() => { /* 自动保存失败不打断，下次改动再存 */ });
+    return saveNote(skillId, unitKey, { cornell: JSON.stringify(data) })
+      .catch(() => { /* 自动保存失败不打断，下次改动再存 */ });
+  }, [skillId, unitKey, saveNote]);
+
+  // 漂浮便签存服务端（和 Cornell 同一条 note 的不同字段）；父层留一份状态供重开时显示最新
+  const saveSticky = useCallback((text: string) => {
+    setSticky(text);
+    return saveNote(skillId, unitKey, { sticky: text })
+      .catch(() => { /* 自动保存失败不打断 */ });
   }, [skillId, unitKey, saveNote]);
 
   /* ── 问一问：本单元这条会话。服务端无状态，每轮现拼语境（结论 10） ── */
@@ -220,70 +224,77 @@ export default function LearningPanel({
   /* ── Load data when panel becomes visible ── */
   useEffect(() => {
     if (!visible) return;
-
-    // 1. Load step-level explanation from cache (剔除历史降级文案，触发重新生成)
-    try {
-      const cached = cacheGet(eKey);
-      if (cached && !isUnavailable(cached)) { setExplanation(cached); setExplanationLoading(false); }
-      else { setExplanationLoading(true); }
-    } catch { setExplanationLoading(true); }
-
-    // 2. Load Cornell from server
     let alive = true;
+
     (async () => {
-      const mine = findCornell(await fetchNotes(skillId), unitKey);
+      // 1. 单元概述（缓存；降级文案视为未缓存）
+      const cachedExplanation = await cacheGet(eKey);
+      if (!alive) return;
+      const hasExplanation = !!cachedExplanation && !isUnavailable(cachedExplanation);
+      if (hasExplanation) { setExplanation(cachedExplanation!); setExplanationLoading(false); }
+      else { setExplanationLoading(true); }
+
+      // 2. Cornell + 便签（服务端）
+      const notes = await fetchNotes(skillId);
       if (!alive) return; // 切到别的单元了，别把上一条笔记按到这个单元头上（会被自动保存写错位置）
-      if (mine) { setCornell(mine); return; }
-      // 服务端还没有 —— 认领浏览器里的老笔记（搬服务端之前写的），推上去，别让用户白写
-      const legacy = loadCornellFromStorage(skillId, step.stepNumber);
-      setCornell(legacy ?? { cues: [], notes: "", summary: "" });
-      if (legacy) saveNote(skillId, unitKey, JSON.stringify(legacy)).catch(() => {});
-    })();
+      const mine = findCornell(notes, unitKey);
+      if (mine) {
+        setCornell(mine);
+      } else {
+        // 服务端还没有 —— 认领浏览器里的老笔记（搬服务端之前写的），推上去，别让用户白写
+        const legacy = loadCornellFromStorage(skillId, step.stepNumber);
+        setCornell(legacy ?? { cues: [], notes: "", summary: "" });
+        if (legacy) saveNote(skillId, unitKey, { cornell: JSON.stringify(legacy) }).catch(() => {});
+      }
+      let serverSticky = findSticky(notes, unitKey);
+      if (!serverSticky) {
+        // 老便签也是浏览器里的，认领一次后删本地键（位置键保留，重开还在原地）
+        try { serverSticky = localStorage.getItem(legacyStickyKey(skillId, step.stepNumber)) || ""; } catch { /* ignore */ }
+        if (serverSticky) saveNote(skillId, unitKey, { sticky: serverSticky }).catch(() => {});
+      }
+      try { localStorage.removeItem(legacyStickyKey(skillId, step.stepNumber)); } catch { /* ignore */ }
+      setSticky(serverSticky);
 
-    // 3. Load topic keywords from cache, then topic answers (剔除历史降级文案，点击时重新请求)
-    let kw: string[] = [];
-    try { kw = JSON.parse(cacheGet(tkKey) || "[]"); } catch { /* ignore */ }
-    setTopicKeywords(kw);
-    try {
-      kw.forEach((t) => {
-        const v = cacheGet(topicKey(skillId, step.stepNumber, t));
-        if (v && !isUnavailable(v)) setTopicAnswers((prev) => ({ ...prev, [t]: v }));
-      });
-    } catch { /* ignore */ }
-    // 面板不卸载后切换 step 会残留上一个 step 的 activeTopic，重开/切步时归零
-    setActiveTopic((prev) => (prev && !kw.includes(prev) ? null : prev));
+      // 3. 知识点关键词 + 深入讲解缓存（降级文案视为未缓存，点击时重新请求）
+      const kw = (await cacheGetJSON<string[]>(tkKey)) ?? [];
+      if (!alive) return;
+      setTopicKeywords(kw);
+      const answers = await Promise.all(
+        kw.map(async (t) => [t, await cacheGet(topicCacheKey(skillId, step.stepNumber, t))] as const)
+      );
+      if (!alive) return;
+      const loaded: Record<string, string> = {};
+      answers.forEach(([t, v]) => { if (v && !isUnavailable(v)) loaded[t] = v; });
+      setTopicAnswers((prev) => ({ ...prev, ...loaded }));
+      // 面板不卸载后切换 step 会残留上一个 step 的 activeTopic，重开/切步时归零
+      setActiveTopic((prev) => (prev && !kw.includes(prev) ? null : prev));
 
-    // 5. Fetch step-level explanation if not cached (降级文案视为未缓存)
-    const cachedE = cacheGet(eKey);
-    if (!cachedE || isUnavailable(cachedE)) {
-      fetchExplanation();
-    }
+      // 4. 没有缓存的概述就生成
+      if (!hasExplanation) fetchExplanation();
 
-    // 5. Load prompts from cache, fetch if not cached
-    try {
-      const cachedPrompts = cacheGet(pKey);
+      // 5. 线索提示
+      const cachedPrompts = await cacheGet(pKey);
+      if (!alive) return;
       if (cachedPrompts) {
-        setPrompts(JSON.parse(cachedPrompts));
+        try { setPrompts(JSON.parse(cachedPrompts)); } catch { /* 坏缓存当没有 */ }
         setPromptsLoading(false);
       } else {
         setPromptsLoading(true);
+        api.post<{ questions: string[] }>("/api/ai/cornell-prompts", {
+          skill_name: skillName,
+          step_title: step.title,
+          topics: kw.length ? kw : (step.topics || []),
+          required_level: requiredLevel,
+        }).then((data) => {
+          if (!alive) return;
+          const qs = data.questions || [];
+          setPrompts(qs);
+          setPromptsLoading(false);
+          void cacheSet(pKey, JSON.stringify(qs));
+        }).catch(() => { if (alive) setPromptsLoading(false); });
       }
-    } catch { setPromptsLoading(true); }
-    if (!cacheGet(pKey)) {
-      api.post<{ questions: string[] }>("/api/ai/cornell-prompts", {
-        skill_name: skillName,
-        step_title: step.title,
-        topics: kw.length ? kw : (step.topics || []),
-        required_level: requiredLevel,
-      }).then((data) => {
-        const qs = data.questions || [];
-        setPrompts(qs);
-        setPromptsLoading(false);
-        try { cacheSet(pKey, JSON.stringify(qs)); } catch { /* ignore */ }
-      }).catch(() => setPromptsLoading(false));
-    } else {
-      setPromptsLoading(false);
-    }
+    })();
+
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, skillId, unitKey, step.stepNumber, tkKey]);
@@ -336,7 +347,7 @@ export default function LearningPanel({
       }
       setTopicAnswers((prev) => ({ ...prev, [topic]: content }));
       setTopicLoading((prev) => ({ ...prev, [topic]: false }));
-      try { cacheSet(topicKey(skillId, step.stepNumber, topic), content); } catch { /* ignore */ }
+      void cacheSet(topicCacheKey(skillId, step.stepNumber, topic), content);
     }).catch(() => {
       setTopicAnswers((prev) => ({ ...prev, [topic]: TOPIC_UNAVAILABLE }));
       setTopicLoading((prev) => ({ ...prev, [topic]: false }));
@@ -381,12 +392,10 @@ export default function LearningPanel({
       }
       setExplanation(content);
       setExplanationLoading(false);
-      try {
-        cacheSet(eKey, content);
-        const kws = Array.isArray(data.topic_keywords) ? data.topic_keywords : [];
-        setTopicKeywords(kws);
-        cacheSet(tkKey, JSON.stringify(kws));
-      } catch { /* ignore */ }
+      void cacheSet(eKey, content);
+      const kws = Array.isArray(data.topic_keywords) ? data.topic_keywords : [];
+      setTopicKeywords(kws);
+      void cacheSet(tkKey, JSON.stringify(kws));
     }).catch(() => {
       setExplanationError("AI 服务暂不可用，请稍后再试");
       setExplanationLoading(false);
@@ -396,8 +405,8 @@ export default function LearningPanel({
   }, [skillName, step.title, step.description, step.nodeIds, stepType, requiredLevel, eKey, tkKey]);
 
   /* 重新生成单元概述：清缓存 + 重新请求（缓存命中会永远显示旧内容，必须显式清除） */
-  const handleRegenerateExplanation = () => {
-    try { localStorage.removeItem(eKey); localStorage.removeItem(tkKey); } catch { /* ignore */ }
+  const handleRegenerateExplanation = async () => {
+    await Promise.all([cacheDel(eKey), cacheDel(tkKey)]);
     setExplanation("");
     setExplanationError("");
     setTopicKeywords([]);
@@ -676,8 +685,7 @@ export default function LearningPanel({
                         <div className="flex justify-end mb-1">
                           <button
                             onClick={() => {
-                              const tk = topicKey(skillId, step.stepNumber, activeTopic);
-                              try { localStorage.removeItem(tk); } catch { /* ignore */ }
+                              void cacheDel(topicCacheKey(skillId, step.stepNumber, activeTopic));
                               setTopicAnswers((prev) => ({ ...prev, [activeTopic]: "" }));
                               askTopic(activeTopic);
                             }}
@@ -905,7 +913,12 @@ export default function LearningPanel({
       )}
 
       {showFloatingNote && (
-        <FloatingNote storageKey={stickyKey} onClose={() => setShowFloatingNote(false)} />
+        <FloatingNote
+          initialText={sticky}
+          onSave={saveSticky}
+          posKey={stickyPosKey}
+          onClose={() => setShowFloatingNote(false)}
+        />
       )}
     </>
   );

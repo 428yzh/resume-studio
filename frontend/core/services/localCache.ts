@@ -1,38 +1,58 @@
+import { api } from "@core/api/client";
+
 /**
- * localStorage 缓存（带 { value, cached_at } 信封，兼容早期直接存原文的格式）。
- * 原来是 LearningPanel 里的私有函数，JD 技能题也要缓存后抽出来共用 —— 一份实现，多处调用。
+ * AI 结果缓存（讲解 / 线索提示 / 关键词 / JD 面试题）。
+ *
+ * 真源在服务端 `ai_cache` 表（按用户隔离）：换设备、清浏览器都还在。
+ * 不再是 localStorage —— 老键里的缓存直接作废（AI 产物，重生成一次即可）。
+ * 写失败静默：缓存丢了大不了下次重调一次 AI。
  */
-export function cacheGet(key: string): string | null {
+export async function cacheGet(key: string): Promise<string | null> {
   try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return null;
-    try {
-      const entry = JSON.parse(raw);
-      if (entry && typeof entry === "object" && "value" in entry) {
-        return entry.value ?? null;
-      }
-    } catch { /* 旧格式：直接存的原文 */ }
-    return raw;
+    const data = await api.get<{ value: string | null }>(
+      `/api/ai/cache?key=${encodeURIComponent(key)}`
+    );
+    return data.value;
   } catch {
     return null;
   }
 }
 
-export function cacheSet(key: string, value: string) {
+export async function cacheSet(key: string, value: string): Promise<void> {
   try {
-    localStorage.setItem(key, JSON.stringify({ value, cached_at: Date.now() }));
-  } catch { /* 存不了就算了：最多下次重新请求 */ }
+    await api.put(`/api/ai/cache`, { key, value });
+  } catch { /* 缓存写失败不打断主流程 */ }
+}
+
+export async function cacheDel(key: string): Promise<void> {
+  try {
+    await api.del(`/api/ai/cache?key=${encodeURIComponent(key)}`);
+  } catch { /* ignore */ }
 }
 
 /** 读结构化缓存：解析不了（旧格式/手改过）当没缓存 */
-export function cacheGetJSON<T>(key: string): T | null {
-  const raw = cacheGet(key);
+export async function cacheGetJSON<T>(key: string): Promise<T | null> {
+  const raw = await cacheGet(key);
   if (!raw) return null;
   try {
     return JSON.parse(raw) as T;
   } catch {
     return null;
   }
+}
+
+/* ── 缓存键。LearningPanel 与 SkillLibrary 共用，改一处即可 ── */
+export function explainCacheKey(skillId: number, step: number) {
+  return `explain__${skillId}__step${step}`;
+}
+export function topicCacheKey(skillId: number, step: number, topic: string) {
+  return `topic__${skillId}__step${step}__${topic}`;
+}
+export function promptsCacheKey(skillId: number, step: number) {
+  return `cornell_prompts__${skillId}__step${step}`;
+}
+export function topicsCacheKey(skillId: number, step: number) {
+  return `explain_topics__${skillId}__step${step}`;
 }
 
 /** JD 技能面试题缓存键：同一技术 + 掌握程度只调一次 AI（JD 详情与匹配分析两个入口共用） */
