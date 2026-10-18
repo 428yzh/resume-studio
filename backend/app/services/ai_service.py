@@ -1460,6 +1460,7 @@ async def generate_quiz_questions(
         if block_context else
         "- 本次没有内容边界：每题 node_id 填空字符串 \"\""
     )
+    essay_rule = "- 本次不要出问答题\n" if counts.get("essay", 0) == 0 else ""
     system_prompt = f"""你是一位面试出题专家。请生成一套面试题，严格返回 JSON 数组。
 
 要求：
@@ -1469,7 +1470,7 @@ async def generate_quiz_questions(
 - 每题标注 type (single_choice/multi_choice/essay)
 - 多选题 correct_answer 用英文逗号连接的选项字母（如 "A,C"），不要空格、不要数组、不要中文顿号
 - 技能名可能一词多义（如 harness 既可能是 Agent Harness，也可能是 Harness.io CI/CD）：必须先读技能后面括号里的备注，按备注确定所指的具体技术再出题，不要按字面联想
-{node_rule}
+{essay_rule}{node_rule}
 
 返回格式：
 [
@@ -1498,7 +1499,8 @@ async def generate_quiz_questions(
 
 题型数量：{counts.get('single_choice', 5)} 道单选题、{counts.get('multi_choice', 5)} 道多选题、{counts.get('essay', 2)} 道问答题"""
 
-    user_prompt = f"面试模式：{'模拟面试' if mode == 'exam' else '刷题练习'}\n"
+    mode_label = {"exam": "模拟面试", "assessment": "技能初测（按单元抽样）"}.get(mode, "刷题练习")
+    user_prompt = f"面试模式：{mode_label}\n"
     if skill_names:
         # 逐行列：每项可能带「分类/说明」，逗号拼一行会糊成一团
         user_prompt += "涉及技能：\n" + "\n".join(f"- {s}" for s in skill_names) + "\n"

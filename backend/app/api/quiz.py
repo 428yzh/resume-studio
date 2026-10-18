@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from datetime import datetime
@@ -14,14 +15,21 @@ from app.schemas.quiz import (
     CreateSessionRequest, SubmitAnswersRequest,
     QuizSessionResponse, QuizSessionDetailResponse,
     QuizAnswerResponse, SessionListItem,
+    AssessmentStartRequest, AssessmentStartResponse,
 )
 from app.services.ai_service import (
     generate_quiz_questions, grade_essay_answer,
     _find_nodes, _render_graph_for_prompt, _all_ids,
 )
+from app.services.scoring import compute_scores
 
 router = APIRouter(prefix="/api", tags=["quiz"])
 logger = logging.getLogger(__name__)
+
+# 初测题量：总数 12（8 单选 + 4 多选）。改题量只改这里。
+_ASSESSMENT_COUNTS = {"single_choice": 8, "multi_choice": 4}
+# AI 出题降级的占位题文案（ai_service._default_quiz_questions），初测不能把它当题收下
+_QUIZ_DEGRADE_MARK = "AI 服务未配置"
 
 
 # ─── Helpers ───────────────────────────────────────────────
@@ -220,6 +228,177 @@ async def delete_question(question_id: int, db: AsyncSession = Depends(get_db)):
     await db.commit()
 
 
+# ─── Skill Assessment ─────────────────────────────────────
+
+def _alloc_assessment(unit_count: int) -> list[tuple[int, int]]:
+    """把 8 单选 + 4 多选尽量均摊到 n 个单元，余数从前往后各加 1。"""
+    def spread(total: int) -> list[int]:
+        base, rem = divmod(total, unit_count)
+        return [base + (1 if i < rem else 0) for i in range(unit_count)]
+
+    return list(zip(spread(_ASSESSMENT_COUNTS["single_choice"]), spread(_ASSESSMENT_COUNTS["multi_choice"])))
+
+
+def _clean_assessment_questions(raw, counts: dict, unit_id: str) -> list[dict]:
+    """收下能判分的题，盖掉 AI 的 node_id。
+
+    初测的分数落点是单元（顶层节点），不是 AI 随手标的子节点 —— 服务端统一写
+    node_id=unit_id。问答题不入初测；坏选项/坏答案直接丢，避免出成没法判的题。
+    """
+    if not isinstance(raw, list):
+        return []
+    picked = {"single_choice": 0, "multi_choice": 0}
+    out = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        typ = item.get("type")
+        if typ not in picked or picked[typ] >= counts.get(typ, 0):
+            continue
+        text = (item.get("question_text") or "").strip()
+        if not text or _QUIZ_DEGRADE_MARK in text:
+            continue
+        options = item.get("options")
+        if not isinstance(options, list):
+            continue
+        keys = {o.get("key") for o in options
+                if isinstance(o, dict) and o.get("key") and o.get("text")}
+        if len(keys) < 2:
+            continue
+        answer = item.get("correct_answer")
+        if not isinstance(answer, str):
+            continue
+        letters = {a.strip() for a in answer.split(",") if a.strip()}
+        if not letters or not letters <= keys:
+            continue
+        if typ == "single_choice" and len(letters) != 1:
+            continue
+        if typ == "multi_choice" and len(letters) < 2:
+            continue
+        picked[typ] += 1
+        out.append({
+            "type": typ,
+            "question_text": text,
+            "options": options,
+            "correct_answer": answer.strip(),
+            "node_id": unit_id,
+        })
+    return out
+
+
+@router.post("/quiz/assessment", response_model=AssessmentStartResponse, status_code=201)
+async def start_assessment(data: AssessmentStartRequest, db: AsyncSession = Depends(get_db)):
+    """技能初测：按图谱顶层单元逐块出题，建一个 assessment 场次。
+
+    分数落在单元层：每题 node_id 都是顶层单元 id，结果页只统计本场作答。
+    没图谱 409 —— 不在这里生成/重生成图谱（A5：节点 id 是分数与笔记的锚）。
+    """
+    skill = (await db.execute(select(Skill).where(Skill.id == data.skill_id))).scalar_one_or_none()
+    if not skill:
+        raise HTTPException(status_code=404, detail="技能不存在")
+    if not skill.knowledge_graph:
+        raise HTTPException(status_code=409, detail="请先生成知识图谱，初测按图谱顶层单元出题")
+
+    try:
+        nodes = json.loads(skill.knowledge_graph).get("nodes") or []
+    except Exception as e:
+        logger.warning(f"初测读取技能 {skill.id} 图谱失败: {e}")
+        nodes = []
+    units = [n for n in nodes if isinstance(n, dict) and n.get("id")]
+    if not units:
+        raise HTTPException(status_code=409, detail="知识图谱不可用，请重新生成")
+
+    alloc = _alloc_assessment(len(units))
+    results = await asyncio.gather(*[
+        generate_quiz_questions(
+            mode="assessment",
+            skill_names=[_skill_context(skill)],
+            counts={"single_choice": s, "multi_choice": m, "essay": 0},
+            block_context=_render_graph_for_prompt([unit]),
+        )
+        for unit, (s, m) in zip(units, alloc)
+    ], return_exceptions=True)
+
+    prepared = []
+    for unit, (s, m), raw in zip(units, alloc, results):
+        if isinstance(raw, Exception):
+            logger.warning(f"初测单元 {unit['id']} 出题失败: {raw}")
+            continue
+        prepared += _clean_assessment_questions(raw, {"single_choice": s, "multi_choice": m}, unit["id"])
+
+    # 全部单元都失败 = AI 不可用，不建空场次（失败态不落库）
+    if not prepared:
+        raise HTTPException(status_code=503, detail="AI 出题服务暂不可用，请稍后再试")
+
+    questions = [
+        Question(
+            type=p["type"],
+            question_text=p["question_text"],
+            options=json.dumps(p["options"], ensure_ascii=False),
+            correct_answer=p["correct_answer"],
+            skill_ids=json.dumps([skill.id], ensure_ascii=False),
+            node_id=p["node_id"],
+        )
+        for p in prepared
+    ]
+    db.add_all(questions)
+    await db.flush()
+
+    session = QuizSession(
+        mode="assessment",
+        question_ids=json.dumps([q.id for q in questions], ensure_ascii=False),
+        total_questions=len(questions),
+    )
+    db.add(session)
+    await db.commit()
+    await db.refresh(session)
+    return {"session_id": session.id, "skill_id": skill.id, "total_questions": session.total_questions}
+
+
+async def _assessment_unit_meta(db: AsyncSession, questions: list[dict], answers: list[dict]) -> dict:
+    """初测详情的单元分。只用本场作答（不碰 _node_evidence），未答=null。
+
+    与工作台口径不同：工作台累计全部历史证据，且子节点证据会覆盖顶层证据。
+    """
+    skill_id = next((q["skill_ids"][0] for q in questions if q.get("skill_ids")), None)
+    if not skill_id:
+        return {"skill_id": None, "skill_name": None, "unit_scores": None}
+    skill = (await db.execute(select(Skill).where(Skill.id == skill_id))).scalar_one_or_none()
+    if not skill:
+        return {"skill_id": None, "skill_name": None, "unit_scores": None}
+    base = {"skill_id": skill.id, "skill_name": skill.name}
+    if not skill.knowledge_graph:
+        return {**base, "unit_scores": None}
+    try:
+        nodes = json.loads(skill.knowledge_graph).get("nodes") or []
+    except Exception:
+        return {**base, "unit_scores": None}
+
+    answer_map = {a["question_id"]: a for a in answers}
+    evidence: dict[str, dict[str, list[int]]] = {}
+    for q in questions:
+        a = answer_map.get(q["id"])
+        if not a or not q["node_id"] or a["is_correct"] is None:
+            continue
+        score = 100 if a["is_correct"] else (a["ai_score"] if a["ai_score"] is not None else 0)
+        evidence.setdefault(q["node_id"], {}).setdefault("quiz", []).append(score)
+    scores = compute_scores(nodes, evidence)
+
+    unit_scores = []
+    for u in nodes:
+        if not isinstance(u, dict) or not u.get("id"):
+            continue
+        qs = [q for q in questions if q["node_id"] == u["id"]]
+        unit_scores.append({
+            "id": u["id"],
+            "title": u.get("title", ""),
+            "score": (scores.get(u["id"]) or {}).get("score"),
+            "question_count": len(qs),
+            "answered": sum(1 for q in qs if q["id"] in answer_map),
+        })
+    return {**base, "unit_scores": unit_scores}
+
+
 # ─── Quiz Sessions ────────────────────────────────────────
 
 @router.post("/quiz/sessions", response_model=QuizSessionResponse, status_code=201)
@@ -275,7 +454,10 @@ async def get_session(session_id: int, db: AsyncSession = Depends(get_db)):
     )
     answers = [_answer_to_dict(a) for a in a_result.scalars().all()]
 
-    return {**session_dict, "questions": questions, "answers": answers}
+    detail = {**session_dict, "questions": questions, "answers": answers}
+    if session.mode == "assessment":
+        detail.update(await _assessment_unit_meta(db, questions, answers))
+    return detail
 
 
 @router.delete("/quiz/sessions/{session_id}", status_code=204)
