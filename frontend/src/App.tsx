@@ -1,7 +1,7 @@
-import { lazy, Suspense } from "react";
+import { lazy } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
-import Layout from "@web/components/Layout";
-import LoadingDots from "@web/components/LoadingDots";
+import ProtectedLayout from "@web/components/ProtectedLayout";
+import Login from "@web/pages/Login";
 
 // 路由级懒加载：首屏只拉 Layout + 当前页，PDF/docx 这些重依赖跟着页面走
 const ResumeEditor = lazy(() => import("@web/pages/ResumeEditor"));
@@ -21,33 +21,26 @@ const FeynmanRoom = lazy(() => import("@web/pages/FeynmanRoom"));
 
 export default function App() {
   return (
-    <Layout>
-      <Suspense
-        fallback={
-          <div className="flex justify-center py-12">
-            <LoadingDots />
-          </div>
-        }
-      >
-        <Routes>
-          <Route path="/" element={<Navigate to="/resumes" replace />} />
-          <Route path="/resumes" element={<ResumeList />} />
-          <Route path="/resumes/:id" element={<ResumeEditor />} />
-          <Route path="/jd" element={<JDAnalysis />} />
-          <Route path="/skills" element={<SkillLibrary />} />
-          <Route path="/skills/:id" element={<SkillWorkbench />} />
-          <Route path="/mock-interview" element={<MockInterviewList />} />
-          <Route path="/mock-interview/:id" element={<MockInterview />} />
-          <Route path="/quiz" element={<QuizList />} />
-          <Route path="/quiz/session/:id" element={<QuizSession />} />
-          <Route path="/quiz/exam/:id" element={<QuizExam />} />
-          <Route path="/quiz/records" element={<QuizRecords />} />
-          <Route path="/quiz/records/:id" element={<QuizRecordDetail />} />
-          <Route path="/feynman" element={<FeynmanRoomList />} />
-          <Route path="/feynman/new" element={<FeynmanRoomList />} />
-          <Route path="/feynman/:id" element={<FeynmanRoom />} />
-        </Routes>
-      </Suspense>
-    </Layout>
+    <Routes>
+      <Route path="/login" element={<Login />} />
+      <Route element={<ProtectedLayout />}>
+        <Route path="/" element={<Navigate to="/resumes" replace />} />
+        <Route path="/resumes" element={<ResumeList />} />
+        <Route path="/resumes/:id" element={<ResumeEditor />} />
+        <Route path="/jd" element={<JDAnalysis />} />
+        <Route path="/skills" element={<SkillLibrary />} />
+        <Route path="/skills/:id" element={<SkillWorkbench />} />
+        <Route path="/mock-interview" element={<MockInterviewList />} />
+        <Route path="/mock-interview/:id" element={<MockInterview />} />
+        <Route path="/quiz" element={<QuizList />} />
+        <Route path="/quiz/session/:id" element={<QuizSession />} />
+        <Route path="/quiz/exam/:id" element={<QuizExam />} />
+        <Route path="/quiz/records" element={<QuizRecords />} />
+        <Route path="/quiz/records/:id" element={<QuizRecordDetail />} />
+        <Route path="/feynman" element={<FeynmanRoomList />} />
+        <Route path="/feynman/new" element={<FeynmanRoomList />} />
+        <Route path="/feynman/:id" element={<FeynmanRoom />} />
+      </Route>
+    </Routes>
   );
 }

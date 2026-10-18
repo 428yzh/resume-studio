@@ -87,25 +87,38 @@ export const TOURS = {
 
 export type TourId = keyof typeof TOURS;
 
-/** 「看过」标记按导览 id 隔离：看过 welcome 不该挡掉别的导览（单键时代的老毛病） */
-export const tourSeenKey = (id: TourId) => `onboarding__tour__${id}`;
+/** 「看过」标记按导览 id + 用户隔离：换账号登录不该继承别人看过的导览 */
+export const tourSeenKey = (id: TourId, userId: number) =>
+  `onboarding__tour__${id}__u${userId}`;
 
-/** 单导览时代（只有 welcome）的旧标记键：只读不写，老用户不重弹落地页导览 */
+/** 账号系统上线前的未隔离标记（按 id 的旧键 + 更早的单键），只读一次、认领后删除 */
+const legacyTourKey = (id: TourId) => `onboarding__tour__${id}`;
 export const LEGACY_TOUR_SEEN_KEY = "onboarding__tour_seen";
 
-export function tourSeen(id: TourId): boolean {
+export function tourSeen(id: TourId, userId: number): boolean {
   try {
-    if (localStorage.getItem(tourSeenKey(id)) === "1") return true;
-    // 旧键只对 welcome 生效：它是旧时代存在过的唯一一份导览
-    return id === "welcome" && localStorage.getItem(LEGACY_TOUR_SEEN_KEY) === "1";
+    const key = tourSeenKey(id, userId);
+    if (localStorage.getItem(key) === "1") return true;
+
+    // 旧标记是账号系统前的单用户数据，归当前（首个）用户：认领一次后清掉旧键
+    const legacy =
+      localStorage.getItem(legacyTourKey(id)) === "1" ||
+      (id === "welcome" && localStorage.getItem(LEGACY_TOUR_SEEN_KEY) === "1");
+    if (legacy) {
+      localStorage.setItem(key, "1");
+      localStorage.removeItem(legacyTourKey(id));
+      localStorage.removeItem(LEGACY_TOUR_SEEN_KEY);
+      return true;
+    }
+    return false;
   } catch {
     return true; // 存不了的浏览器（禁 localStorage）就当看过，别每次刷新都弹
   }
 }
 
-export function markTourSeen(id: TourId): void {
+export function markTourSeen(id: TourId, userId: number): void {
   try {
-    localStorage.setItem(tourSeenKey(id), "1");
+    localStorage.setItem(tourSeenKey(id, userId), "1");
   } catch {
     // 存不了就算了：最多下次再弹一遍，无伤大雅
   }

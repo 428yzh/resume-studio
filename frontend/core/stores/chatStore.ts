@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { notifyIfUnauthorized } from "@core/api/client";
 
 /**
  * 问一问（结论 5）：每个学习单元一条对话。
@@ -61,6 +62,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ unit_key: unitKey, messages: history }),
       });
+      notifyIfUnauthorized(resp);
       if (!resp.ok) {
         // FastAPI 错误体是 {"detail": "..."}，拿它当 error 文案
         let msg = `请求失败（${resp.status}）`;

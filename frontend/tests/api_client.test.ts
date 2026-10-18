@@ -39,9 +39,51 @@ describe("TC-API-003: Error response", () => {
   it("should throw on non-ok response", async () => {
     globalThis.fetch = vi.fn().mockResolvedValue({
       ok: false,
-      json: () => Promise.resolve({ detail: "Not found" }),
+      status: 404,
+      text: () => Promise.resolve(JSON.stringify({ detail: "Not found" })),
     });
 
     await expect(api.get("/api/resumes/999")).rejects.toThrow("Not found");
+  });
+
+  it("empty error body falls back to HTTP status", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 502,
+      text: () => Promise.resolve(""),
+    });
+
+    await expect(api.get("/api/resumes")).rejects.toThrow("HTTP 502");
+  });
+});
+
+describe("TC-API-004: 401 handling", () => {
+  it("business 401 throws ApiError and dispatches auth event", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      text: () => Promise.resolve(JSON.stringify({ detail: "未登录或会话已过期" })),
+    });
+    const listener = vi.fn();
+    window.addEventListener("auth:unauthorized", listener);
+
+    await expect(api.get("/api/resumes")).rejects.toMatchObject({ status: 401 });
+    expect(listener).toHaveBeenCalledTimes(1);
+    window.removeEventListener("auth:unauthorized", listener);
+  });
+
+  it("auth endpoint 401 (wrong password) does not dispatch event", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      text: () => Promise.resolve(JSON.stringify({ detail: "邮箱或密码错误" })),
+    });
+    const listener = vi.fn();
+    window.addEventListener("auth:unauthorized", listener);
+
+    await expect(api.post("/api/auth/login", { email: "a", password: "b" }))
+      .rejects.toThrow("邮箱或密码错误");
+    expect(listener).not.toHaveBeenCalled();
+    window.removeEventListener("auth:unauthorized", listener);
   });
 });

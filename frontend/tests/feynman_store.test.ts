@@ -8,6 +8,7 @@ vi.mock("../core/api/client", () => ({
     put: vi.fn(),
     del: vi.fn(),
   },
+  notifyIfUnauthorized: vi.fn(),
 }));
 
 import { useFeynmanStore } from "../core/stores/feynmanStore";

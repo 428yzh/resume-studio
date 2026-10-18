@@ -1,6 +1,7 @@
 import { NavLink, useLocation } from "react-router-dom";
 import type { ReactNode } from "react";
 import AppTour from "@web/components/AppTour";
+import { useAuthStore } from "@core/stores/authStore";
 
 // tour = 首访导览的锚点（core/services/onboarding.ts 按名字引用，改这里要同步）
 const navItems = [
@@ -16,6 +17,8 @@ export default function Layout({ children }: { children: ReactNode }) {
   // 所以停在 /feynman 时让「技能库」保持高亮，否则整个导航会没有任何一项点亮。
   const { pathname } = useLocation();
   const feynmanOpen = pathname.startsWith("/feynman");
+  const user = useAuthStore((s) => s.user);
+  const logout = useAuthStore((s) => s.logout);
 
   return (
     <div className="min-h-screen bg-surface">
@@ -43,6 +46,22 @@ export default function Layout({ children }: { children: ReactNode }) {
               ))}
             </nav>
           </div>
+
+          {user && (
+            <details className="relative">
+              <summary className="list-none cursor-pointer text-sm text-slate hover:text-ink max-w-[180px] truncate">
+                {user.email}
+              </summary>
+              <div className="absolute right-0 mt-2 bg-canvas border border-hairline rounded-lg shadow-sm py-1 w-32">
+                <button
+                  onClick={logout}
+                  className="w-full text-left px-3 py-2 text-sm text-slate hover:bg-surface hover:text-ink"
+                >
+                  退出登录
+                </button>
+              </div>
+            </details>
+          )}
         </div>
       </header>
 

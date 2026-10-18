@@ -8,6 +8,7 @@ import JobRecommend from "@web/components/JobRecommend";
 import AnimatedNumber from "@web/components/AnimatedNumber";
 import { useEntrance, entrance } from "@web/hooks/useEntrance";
 import { DocIcon } from "@web/components/EmptyIcons";
+import { notifyIfUnauthorized } from "@core/api/client";
 
 function getRequiredKeys(): string[] {
   return ["header", "summary", "experience", "education", "skills"];
@@ -44,6 +45,7 @@ export default function ResumeList() {
       const formData = new FormData();
       formData.append("file", file);
       const res = await fetch("/api/resumes/import-pdf", { method: "POST", body: formData });
+      notifyIfUnauthorized(res);
       if (!res.ok) throw new Error((await res.json()).detail || "导入失败");
       const resume = await res.json();
       await fetchResumes();

@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { driver } from "driver.js";
 import "driver.js/dist/driver.css";
 import { TOURS, markTourSeen, tourSeen, type TourId } from "@core/services/onboarding";
+import { useAuthStore } from "@core/stores/authStore";
 
 /**
  * 一次性导览：when 为真且该导览没看过时弹一次。走完 / 跳过 / Esc / 切页都算「看过」（都走 driver.js 的 onDestroyed）。
@@ -9,12 +10,13 @@ import { TOURS, markTourSeen, tourSeen, type TourId } from "@core/services/onboa
  */
 export default function AppTour({ tourId, when = true }: { tourId: TourId; when?: boolean }) {
   const driverRef = useRef<ReturnType<typeof driver> | null>(null);
+  const userId = useAuthStore((s) => s.user?.id);
 
   useEffect(() => {
-    if (!when || tourSeen(tourId)) return;
+    if (!when || !userId || tourSeen(tourId, userId)) return;
 
     const timer = window.setTimeout(() => {
-      if (tourSeen(tourId)) return;
+      if (tourSeen(tourId, userId)) return;
       const steps = TOURS[tourId]
         // 锚点还没渲染出来（页面 loading 等）就跳过该步，宁缺勿指错
         .filter((s) => !s.anchor || document.querySelector(`[data-tour="${s.anchor}"]`))
@@ -34,7 +36,7 @@ export default function AppTour({ tourId, when = true }: { tourId: TourId; when?
         smoothScroll: true,
         popoverClass: "tour-popover",
         steps,
-        onDestroyed: () => markTourSeen(tourId),
+        onDestroyed: () => markTourSeen(tourId, userId),
       });
       driverRef.current.drive();
     }, 400); // 卡片入场动画（translate/opacity）跑一半时定位会飘，稍等一下
@@ -45,7 +47,7 @@ export default function AppTour({ tourId, when = true }: { tourId: TourId; when?
       driverRef.current?.destroy();
       driverRef.current = null;
     };
-  }, [tourId, when]);
+  }, [tourId, when, userId]);
 
   return null;
 }

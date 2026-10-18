@@ -10,6 +10,7 @@ import LoadingDots from "@web/components/LoadingDots";
 import { useEntrance, entrance } from "@web/hooks/useEntrance";
 import { DocIcon } from "@web/components/EmptyIcons";
 import { createDefaultContent } from "@core/models/section";
+import { notifyIfUnauthorized } from "@core/api/client";
 import type { Sections } from "@core/models/section";
 
 type TabKey = "edit" | "polish" | "preview";
@@ -41,6 +42,7 @@ async function streamPolish(
     body: JSON.stringify({ section_title: sectionTitle, content, target_position: targetPosition }),
     signal,
   });
+  notifyIfUnauthorized(resp);
   if (!resp.ok) throw new Error("Stream request failed");
 
   const reader = resp.body!.getReader();

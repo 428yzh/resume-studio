@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api } from "@core/api/client";
+import { api, notifyIfUnauthorized } from "@core/api/client";
 import type { MockInterview, InterviewListItem, StartInterviewRequest } from "@core/models/mockInterview";
 import { isUnavailable } from "@core/services/aiDegrade";
 
@@ -77,6 +77,7 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content }),
       });
+      notifyIfUnauthorized(resp);
 
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}`);

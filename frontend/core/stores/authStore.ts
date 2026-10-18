@@ -1,0 +1,70 @@
+import { create } from "zustand";
+import { api, ApiError } from "@core/api/client";
+
+export interface AuthUser {
+  id: number;
+  email: string;
+  created_at?: string | null;
+}
+
+interface AuthState {
+  user: AuthUser | null;
+  loading: boolean;
+  initialized: boolean;
+
+  /** 页面启动时探一次会话；StrictMode 双跑 / 多次挂载只发一次 */
+  fetchMe: () => Promise<void>;
+  login: (email: string, password: string) => Promise<void>;
+  register: (email: string, password: string, inviteCode: string) => Promise<void>;
+  logout: () => Promise<void>;
+  clear: () => void;
+}
+
+export const useAuthStore = create<AuthState>((set, get) => ({
+  user: null,
+  loading: false,
+  initialized: false,
+
+  fetchMe: async () => {
+    if (get().initialized || get().loading) return;
+    set({ loading: true });
+    try {
+      const user = await api.get<AuthUser>("/api/auth/me");
+      set({ user });
+    } catch (e) {
+      // 401 是常态（未登录），不当错误展示
+      if (!(e instanceof ApiError && e.status === 401)) {
+        console.warn("获取登录状态失败", e);
+      }
+      set({ user: null });
+    } finally {
+      set({ loading: false, initialized: true });
+    }
+  },
+
+  login: async (email, password) => {
+    const user = await api.post<AuthUser>("/api/auth/login", { email, password });
+    set({ user, initialized: true });
+  },
+
+  register: async (email, password, inviteCode) => {
+    const user = await api.post<AuthUser>("/api/auth/register", {
+      email, password, invite_code: inviteCode,
+    });
+    set({ user, initialized: true });
+  },
+
+  logout: async () => {
+    try {
+      await api.post("/api/auth/logout");
+    } catch {
+      // 会话已失效也照样登出
+    } finally {
+      set({ user: null });
+      // 整页刷新是重置 7 个内存 store 的最小正确做法
+      window.location.assign("/login");
+    }
+  },
+
+  clear: () => set({ user: null }),
+}));

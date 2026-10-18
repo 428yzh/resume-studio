@@ -5,7 +5,7 @@ import { SearchIcon } from "@web/components/EmptyIcons";
 import { Trash, Check, X, PencilSimple } from "@phosphor-icons/react";
 import type { JDAnalysis } from "@core/models/jd";
 import type { Question } from "@core/models/quiz";
-import { api } from "@core/api/client";
+import { api, notifyIfUnauthorized } from "@core/api/client";
 import { exportQuestionsToPDF } from "@core/services/pdfService";
 import AIErrorBox from "@web/components/AIErrorBox";
 import AppTour from "@web/components/AppTour";
@@ -156,6 +156,7 @@ export default function JDAnalysis() {
         method: "POST",
         body: formData,
       });
+      notifyIfUnauthorized(resp);
       if (!resp.ok) {
         const err = await resp.json();
         throw new Error(err.detail || "分析失败");
@@ -212,6 +213,7 @@ export default function JDAnalysis() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tech_name: techName, category, required_level: requiredLevel }),
       });
+      notifyIfUnauthorized(resp);
       if (resp.ok) {
         const data = await resp.json();
         // 降级内容不当作已加载：显示内联错误 + 重试，避免「重新生成」死按钮

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api } from "@core/api/client";
+import { api, notifyIfUnauthorized } from "@core/api/client";
 import type {
   FeynmanTopic,
   FeynmanTopicListItem,
@@ -117,6 +117,7 @@ export const useFeynmanStore = create<FeynmanState>((set, get) => ({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content }),
       });
+      notifyIfUnauthorized(resp);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
 
       const reader = resp.body!.getReader();
@@ -215,6 +216,7 @@ export const useFeynmanStore = create<FeynmanState>((set, get) => ({
     set({ loading: true, error: null });
     try {
       const resp = await fetch(`/api/feynman/topics/${topicId}/report`, { method: "POST" });
+      notifyIfUnauthorized(resp);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const blob = await resp.blob();
       const topic = get().rooms[topicId]?.topic;
