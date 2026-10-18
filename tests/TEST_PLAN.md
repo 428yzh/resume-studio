@@ -137,6 +137,21 @@ tests/
 - TC-SESSION-005: **删除场次 204，作答记录级联删除**（GAP-1：场次原先只能看不能删）
 - TC-SESSION-006: 删除不存在的场次 → 404
 
+### TC-ASSESS 系列（技能初测，test_assessment.py；AI 出题全部 monkeypatch）
+- 单元 = 图谱顶层节点；12 题（8 单选 + 4 多选）逐单元出题，服务端把 `node_id` 盖成顶层单元 id；单元分只统计本场作答
+- TC-ASSESS-001: 一键建场 —— 4 单元各 3 题，总数 12，node_id 全落在顶层
+- TC-ASSESS-002: 全对交卷 → 每单元 100、场次 100
+- TC-ASSESS-003: 混合正确 → 单元分 = 本单元平均，场次分按总题数加权
+- TC-ASSESS-004: 本场隔离 —— 旧刷题证据不污染初测单元分（工作台现算仍按历史算，口径不同）
+- TC-ASSESS-005: 没有图谱 → 409，不调 AI、不建场次
+- TC-ASSESS-006: 技能不存在 → 404
+- TC-ASSESS-007: AI 全降级 → 503，且不落题目/场次
+- TC-ASSESS-008: 某单元 0 题 → 照常建场，该单元「未测」
+- TC-ASSESS-009: 问答题/坏选项/坏答案被丢弃，超量裁剪，node_id 被服务端盖成单元 id
+- TC-ASSESS-010: 分配函数恒为 8+4；单元多于 12 时后面的单元为 0
+- TC-ASSESS-011: 部分作答只算已答；非 assessment 场次 `unit_scores=null`
+- TC-ASSESS-012: 删技能后历史场次仍可看，单元分与回工作台不可用
+
 ### TC-MI 系列（模拟面试 6 个端点，test_mock_interview.py；AI 函数全部 monkeypatch）
 - TC-MI-001: 创建面试 201，AI 流式片段拼成开场白后落库（question_type=opening）
 - TC-MI-002: 关联 JD 时补全岗位/公司，技术栈 + 核心要求拼进 AI 语境
@@ -329,6 +344,8 @@ tests/
 - TC-STORE-QUIZ-002: QuizStore createSession POST 题目 id 并返回场次
 - TC-STORE-QUIZ-003: QuizStore deleteSession 调 DELETE 并从列表移除（GAP-1）
 - TC-STORE-QUIZ-004: 删除失败 → 记错误、不抛出，列表不动（与 deleteResume/deleteSkill 一致）
+- TC-STORE-QUIZ-005: startAssessment POST 技能 id，返回场次号，清掉旧 currentSession，不动全局 loading
+- TC-STORE-QUIZ-006: startAssessment 失败 → error 置位并抛出（入口按钮显示局部错误）
 - TC-STORE-MI-001: InterviewStore startInterview POST 请求并设为当前会话
 - TC-STORE-MI-002: 开启失败 → 记错误并抛给调用方
 - TC-STORE-MI-003: fetchSessions 按状态拼查询串；deleteInterview 从列表移除

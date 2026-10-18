@@ -19,6 +19,7 @@
 13. **AI 审计日志 + 防提示词注入** — 单点补丁包装 `client.chat.completions.create`（`_get_client` 内 `_patch_audit`，幂等，覆盖全部调用点含 feynman）：每次 AI 调用一行 JSON 落 `backend/logs/ai_audit.log`（RotatingFileHandler 5MB×3，字段：feature/status/injection/token 用量/耗时/生成内容全文，流式 usage 取最后 chunk、取不到按 4 字符/token 估算）。安全分两层（参考 DeepSeek-Harness 指令/数据分离）：L1 防注入声明 + user 内容 `<user_input>` 定界符包裹；L2 注入模式正则检测（忽略指令/system prompt/角色扮演/DAN mode）命中 → 日志标记 `injection=1`。job_service 的 httpx 直连单独加声明 + 打点。审计失败只吞掉不影响主流程。**feature 标签取调用方函数名，要跳过 `Agent.call` 这层共同帧**（不跳的话图谱/计划/讲解/复盘全记成 `call`，等于没打标签）。`duration_ms` 单位就是毫秒（2026-10-03 修：`audit()` 里曾对已是毫秒的值又乘 1000，日志里 13 秒的调用记成 13125000；所有调用方传的都是 `(monotonic()-start)*1000`，已随 TC-AUDIT 的单位断言钉住）
 14. **AI 服务配置** — **已回退（2026-10-14，commit `ed25756`，可 cherry-pick）**：用户自填 key 的设置页整套下掉（页面 / 导航 ⚙ / `app_settings` 表 / `GET|PUT /api/settings`），回到 .env 供 key。**模型名唯一来源仍是 `settings.deepseek_model`**（19 处写死 2026-10-13 已收敛，这次没跟着回退；search.js 的 `WEBSEARCH_MODEL` 同源）。已知锁定：岗位推荐 / 资源联网搜索走 DeepSeek 专属 `/anthropic` 端点，换非 DeepSeek 服务时降级（岗位推荐走 error 信封明确报错，不再是静默空列表）
 15. **首访引导（一次性聚光灯导览）** — driver.js（~5KB 零依赖），`core/services/onboarding.ts` 的 `TOURS` 注册表一份导览一个 id；「看过」标记按 id 隔离（`onboarding__tour__{id}`），旧单键 `onboarding__tour_seen` 只读、只当 welcome 看过（老用户不重弹落地页）。**welcome**：落地页 `/resumes` 自动弹一次，5 步（2026-10-14 起，「未配 key 去设置」那步随设置页一起删）：无锚点欢迎步（居中）→ JD 分析 → 技能库 → 题库 → 收尾在「新建简历」按钮。**jd-result（2026-10-15）**：JD 分析出结果后弹一次，4 步（批量导入技能库 → 点技术名出面试题 → JD 专属题 → 分析历史）—— 触发挂 JDAnalysis 的 `justAnalyzed` 开关（这次真的分析成功且非降级壳才算），历史切换 / 深链展示 / 降级都不弹。走完 / 跳过 / Esc / 切页都算看过，之后永不再弹（**没有问号重开入口**）。**锚点走 `data-tour` 属性**（按名字引用，认锚点不认文案 —— 改界面文字不会让导览指错）；锚点没渲染出来就跳过该步，宁缺勿指错
+16. **技能初测** — 一键摸底：技能卡片 / 工作台点「初测」→ `POST /api/quiz/assessment` **逐单元出题**（12 题 = 8 单选 + 4 多选；单元 = 图谱顶层节点，服务端把每题 `node_id` 盖成单元 id）→ 结果页「单元分」表（只统计本场作答，未测为 null）+ 本场答对率 + 回工作台。**不加表不加列**：技能归属从题目 `skill_ids[0]` 反推，单元分在 `GET /api/quiz/sessions/:id` 时用 `scoring.compute_scores` 现算。无图谱 409（不自动生成，A5）；全部单元 0 题 503 且不落库；某单元 0 题照常建场、该单元显示未测。随时可重测，历史 = `mode="assessment"` 的答题场次。**口径**：结果页只看本场，工作台/技能卡累计全部历史证据（更深子节点证据会覆盖顶层初测证据）
 
 ## 端口配置
 
@@ -78,7 +79,7 @@
 │  └───────────────────────────────────────────────────────────────┘  │
 │                                                                     │
 │  ┌─ core/ (纯逻辑层) ──────────┐   ┌─ web/ (UI 层) ────────────┐  │
-│  │  api/    ← HttpClient 接口  │   │  components/ (23 个)      │  │
+│  │  api/    ← HttpClient 接口  │   │  components/ (24 个)      │  │
 │  │  models/ ← TypeScript 类型  │   │   Layout / SectionForm     │  │
 │  │  stores/ ← Zustand 状态     │   │   ResumePDF / QuizPDF      │  │
 │  │  services/ ← 业务逻辑       │   │   JobRecommend / JobDetail │  │
@@ -107,7 +108,7 @@
 │                                                                     │
 │  ┌─ main.py (FastAPI app, CORS, 路由挂载) ──────────────────────┐  │
 │  │  lifespan: init_db → yield                                    │  │
-│  │  挂载 10 个 router (共 67 个 endpoint):                       │  │
+│  │  挂载 10 个 router (共 69 个 endpoint):                       │  │
 │  │    /health            → health.py                             │  │
 │  │    /api/resumes       → resumes.py  (CRUD + PDF import)       │  │
 │  │    /api/templates     → templates.py (list / detail)          │  │
@@ -188,7 +189,7 @@ frontend/
 │   │   ├── skillStore.ts     ← skills + jd + resources + Q&A + learningPlan
 │   │   ├── jobStore.ts       ← jobs 缓存 + 刷新 + 过期判断
 │   │   ├── feynmanStore.ts   ← 房间隔离 (rooms: Record<id, RoomState>)
-│   │   ├── quizStore.ts      ← 题目生成 / 场次 / 交卷 / 记录
+│   │   ├── quizStore.ts      ← 题目生成 / 场次 / 交卷 / 记录 / 初测建场
 │   │   ├── chatStore.ts      ← 问一问房隔离 (rooms: Record<key, RoomState>，key=`{skillId}__{unitKey}`)
 │   │   └── interviewStore.ts ← 模拟面试会话 / 流式作答
 │   └── services/
@@ -201,7 +202,7 @@ frontend/
 │       └── docxService.ts    ← 简历导出 Word：区块→通用块（resumeToDocBlocks，可单测）→ docx 段落
 │
 ├── web/                      ← Web UI 层 (React 组件)
-│   ├── components/           ← 23 个
+│   ├── components/           ← 24 个
 │   │   ├── Layout.tsx        ← 导航栏 (5 个入口；费曼复习入口在技能库页头)
 │   │   ├── SectionForm.tsx   ← 通用表单：single/array 模式 + 6 种 field type
 │   │   ├── ResumePDF.tsx     ← @react-pdf renderer 组件（简历）
@@ -212,6 +213,7 @@ frontend/
 │   │   ├── LearningPanel.tsx ← 技能学习面板（多 topic 并发加载）
 │   │   ├── FloatingNote.tsx  ← 划词笔记浮层
 │   │   ├── QuestionCard.tsx  ← 三种题型渲染（刷题/考试/回顾共用）
+│   │   ├── AssessmentUnits.tsx ← 初测单元分表（未测 = 虚线，不显示 0）
 │   │   ├── VoiceRecorder.tsx ← 模拟面试语音作答（SpeechRecognition）
 │   │   ├── AIErrorBox.tsx    ← AI 降级错误态 + 重试
 │   │   ├── ConfirmDialog.tsx / AnimatedNumber.tsx / LoadingDots.tsx
@@ -265,7 +267,7 @@ frontend/
 
 ### API 路由总览
 
-**48 条路径 / 67 个 endpoint**（以实跑 `/openapi.json` 为准）。
+**49 条路径 / 69 个 endpoint**（以实跑 `/openapi.json` 为准）。
 
 ```
 GET    /health                          → 健康检查
@@ -346,9 +348,12 @@ POST   /api/questions/generate          → AI 出题（mode=practice 自定义�
 GET    /api/questions                   → 题目列表 (?skill_id= &jd_analysis_id= &type=)
 GET    /api/questions/:id               → 题目详情
 DELETE /api/questions/:id               → 删除题目
+POST   /api/quiz/assessment             → 技能初测一键建场：逐图谱顶层单元出 12 题（8 单选 + 4 多选），
+                                            node_id 盖成单元 id；无图谱 409，全降级 503 不落库
 POST   /api/quiz/sessions               → 创建答题场次
 GET    /api/quiz/sessions               → 答题记录列表 (?mode= &status=)
-GET    /api/quiz/sessions/:id           → 场次详情（含题目 + 作答 + 判分）
+GET    /api/quiz/sessions/:id           → 场次详情（含题目 + 作答 + 判分；assessment 另有
+                                            skill_id / skill_name / unit_scores —— 只算本场）
 DELETE /api/quiz/sessions/:id           → 删除场次（级联删除作答记录）
 POST   /api/quiz/sessions/:id/submit    → 交卷（选择题直接比对，问答题 AI 评分）
 
@@ -392,6 +397,8 @@ PUT    /api/feynman/topics/:id/problems/:pid    → 标记解决 / 重开 {statu
 │            选择题直接比对 / 问答题 AI 评分 → 记录页回看       │
 │  关联 JD 出题 → 题目落 jd_analysis_id → JD 详情「JD 专属题」  │
 │            → 导出 JD 复习卷（/quiz?jd= 反向入口）             │
+│  技能初测 → POST /api/quiz/assessment → 逐单元 12 题 → 交卷  │
+│            → 本场单元分（图谱顶层节点）→ 回工作台            │
 │  模拟面试 → POST /api/mock-interview/start → 逐题 SSE 作答 →  │
 │            POST /:id/end → 综合评价                          │
 └─────────────────────────────────────────────────────────────┘
@@ -541,7 +548,7 @@ require("fontkit").openSync("frontend/public/fonts/NotoSansSC-Regular.woff").has
 
 ## 测试体系
 
-详见 `tests/TEST_PLAN.md`。当前 **330 tests**（后端 201 + 前端 117 + E2E 12 ✅）。
+详见 `tests/TEST_PLAN.md`。当前 **344 tests**（后端 213 + 前端 119 + E2E 12 ✅）。
 
 **覆盖盲区**：见 `问题单.xlsx` 的 COV-x 行（原列在这里的 6 条已迁走，补上后记得改状态）。
 
@@ -596,18 +603,19 @@ curl -s http://localhost:8001/api/resumes | python -c "import json,sys; [print(r
 
 - **当前阶段**：Phase 9 已完成，进入**收尾/加固期**（修 bug + 补测试 + 清死代码）
 - **开发模式**：TDD
-- **上次开发讨论**：2026-10-18（补 mock-interview / AI 端点测试 + interviewStore 单测 + 导航 E2E 扩到 6 页 + 路由懒加载）
+- **上次开发讨论**：2026-10-18（技能初测 + 上线方向拍板：公网 / 账号 / 付费后续 / 埋点 / 日志脱敏）
 - **技能模块设计纪要**：`design/2026-10-03 技能模块设计纪要.md`（分数机制定稿 / 页面架构 / 16 条遗留 / 9 步实施顺序，**①②③④⑥⑦⑧ 已完成**；⑤ 笔记复盘于 2026-10-10 被「问一问」取代；⑨ 仪表盘待做）
 - **技能模块待决策清单**：`design/2026-10-03 技能模块待决策清单.md`（D1–D15 + A1–A8；**D1 / D9 / D12 已落地，D8 前提有误已更正**）
 - **问一问与等待感知会议记录**：`design/2026-10-10 问一问与等待感知 会议记录.md`（问一问定稿 / 删复盘端点 / 状态流取消改真实计时器；**等待计时器 ✅ / 问一问 ✅（复盘端点全家已删；题库的 grade_essay_answer 是另一条线，不受影响）**）
+- **上线决策与技能初测**：`design/2026-10-18 上线决策与技能初测.md`（公网/账号/付费/埋点/日志脱敏等 9 条决策 + 初测单元定义、逐单元出题、本场 vs 工作台口径）
 - **上次代码审计**：2026-09-19
 
 ### 完成状态
 
 | 模块 | 进度 | 测试 |
 |------|------|------|
-| **后端 API** | 100% | 185/185 ✅ |
-| **前端 core 层** | 100% | 110/110 ✅ |
+| **后端 API** | 100% | 213/213 ✅ |
+| **前端 core 层** | 100% | 119/119 ✅ |
 | **前端 UI 层** | 100% | — |
 | **E2E 测试** | 部分 | 12/12 ✅（导航覆盖 6 页：简历 / JD / 技能库 / 费曼 / 题库 / 模拟面试） |
 | **部署 (Docker)** | 100% | — |
@@ -616,6 +624,7 @@ curl -s http://localhost:8001/api/resumes | python -c "import json,sys; [print(r
 | **面试题库（刷题+考试）** | 功能完成（PDF 导出 5/5 场景 + JD 关联出题 + 场次删除） | generate（含 JD 语境，TC-JD-009）/ questions 列表 / submit 由 TC-SCORE 系列覆盖；sessions CRUD + 删除级联由 TC-SESSION 系列覆盖 |
 | **岗位推荐** | 100%（代码编排 workflow + 信封报错） | 17 后端 + 10 前端 ✅ |
 | **费曼教学** | 100% | 44/44 ✅ |
+| **技能初测** | 100% | 12 后端 + 2 前端 ✅ |
 
 ### 已知未完成 / 已知缺陷
 
@@ -681,7 +690,7 @@ python issues.py update 25 --status 已修复 --commit 1c42309 --fixed 2026-10-1
 | **Phase 8** | 费曼教学 · 数字学生（五级理解状态机 + SSE 流式对话 + 提问预算 + PPT 报告） | ✅ |
 | **Phase 9** | 多 Agent 评审管线（讲师+模拟用户双评审 + 棘轮重试，覆盖 3 个教学函数）+ 全量删除复习板块 | ✅ |
 | **Phase 10** | 面试题库（AI 出题 + 刷题/考试双模式 + 45 分钟倒计时 + AI 判卷 + 答题记录）· JD 图片 OCR · JD by-url / from-boss | ✅ |
-| **Phase 11** | 收尾加固：修 5 个静默失败 bug ✅ + 面试题 PDF 导出 ✅（5/5 ✅）+ 清死代码/技术债 ✅ + 技能模块 ⑦⑧ 收尾（工作台 + 卡片正面聚合）✅ + JD↔题打通 ✅ + 费曼判级改覆盖度（D12）✅ + 等待感知计时器（ElapsedTime）✅ + 问一问（笔记复盘 → 每单元对话，复盘端点全家已删）✅ + 简历区块上/下移（`sections.__order`）✅ + AI 服务设置页 ✅ → **2026-10-14 整套下掉**（回到 .env 供 key，单 commit 可 cherry-pick）✅ + 首访聚光灯导览（driver.js 一次性；data-tour 锚点；无 checklist / 无问号重开）✅ + 11 条问题单（模板切换 / 添加区块展开 / Edge 断点 lg→md / PDF 日期归一 / JD 出题+缓存 / JD 多选导入 / 工作台返回 / 技能去重 / 单元内容可收起+改名查漏补缺）✅ + 岗位推荐重做成代码编排 workflow（画像 JSON / 单次搜索 / 30 天窗口 + 日期校验 / 信封报错；修 StrictMode 双跑）✅ + 问题单迁 `问题单.xlsx`（带 commit_id / 是否测试 / 原因 / 时间）✅ + JD 分析成功后的结果页引导（导览注册表 / 标记按 id 隔离 / 旧键迁移）✅ + 答题场次删除（GAP-1）+ sessions CRUD 测试（COV-1）✅ + 补 mock-interview 6 端点 + AI 润色/康奈尔端点测试（COV-2 / COV-3）✅ + interviewStore 单测 + 导航 E2E 扩到 6 页（COV-4 / COV-6）✅ + 路由级懒加载（TD-7，主 bundle 2.2MB → 270KB）✅ | 🚧 进行中 |
+| **Phase 11** | 收尾加固：修 5 个静默失败 bug ✅ + 面试题 PDF 导出 ✅（5/5 ✅）+ 清死代码/技术债 ✅ + 技能模块 ⑦⑧ 收尾（工作台 + 卡片正面聚合）✅ + JD↔题打通 ✅ + 费曼判级改覆盖度（D12）✅ + 等待感知计时器（ElapsedTime）✅ + 问一问（笔记复盘 → 每单元对话，复盘端点全家已删）✅ + 简历区块上/下移（`sections.__order`）✅ + AI 服务设置页 ✅ → **2026-10-14 整套下掉**（回到 .env 供 key，单 commit 可 cherry-pick）✅ + 首访聚光灯导览（driver.js 一次性；data-tour 锚点；无 checklist / 无问号重开）✅ + 11 条问题单（模板切换 / 添加区块展开 / Edge 断点 lg→md / PDF 日期归一 / JD 出题+缓存 / JD 多选导入 / 工作台返回 / 技能去重 / 单元内容可收起+改名查漏补缺）✅ + 岗位推荐重做成代码编排 workflow（画像 JSON / 单次搜索 / 30 天窗口 + 日期校验 / 信封报错；修 StrictMode 双跑）✅ + 问题单迁 `问题单.xlsx`（带 commit_id / 是否测试 / 原因 / 时间）✅ + JD 分析成功后的结果页引导（导览注册表 / 标记按 id 隔离 / 旧键迁移）✅ + 答题场次删除（GAP-1）+ sessions CRUD 测试（COV-1）✅ + 补 mock-interview 6 端点 + AI 润色/康奈尔端点测试（COV-2 / COV-3）✅ + interviewStore 单测 + 导航 E2E 扩到 6 页（COV-4 / COV-6）✅ + 路由级懒加载（TD-7，主 bundle 2.2MB → 270KB）✅ + 技能初测（逐单元 12 题 + 场次单元分 + 两处入口；TC-ASSESS 12 / TC-STORE-QUIZ 2）✅ + 上线方向拍板归档（公网 / 账号 / 付费后续 / 埋点 / 日志脱敏，`design/2026-10-18`）✅ | 🚧 进行中 |
 
 ### 文件清单
 
@@ -706,14 +715,14 @@ python issues.py update 25 --status 已修复 --commit 1c42309 --fixed 2026-10-1
 - `frontend/core/services/` — 6 个服务 (resumeService / pdfService / docxService / highlights / onboarding / localCache)
 
 **前端 UI 层 (37 个核心文件)**
-- `frontend/web/components/` — **23 个** (Layout / SectionForm / ResumePDF / QuizPDF / JobRecommend / JobDetailModal / HighlightableMarkdown / LearningPanel / FloatingNote / QuestionCard / VoiceRecorder / AIErrorBox / ConfirmDialog / AnimatedNumber / LoadingDots / EmptyIcons / LevelBadge / KnowledgeGraph / ScoreMap / SkillStatusChip / ElapsedTime / AppTour / MarkdownContent)
+- `frontend/web/components/` — **24 个** (Layout / SectionForm / ResumePDF / QuizPDF / JobRecommend / JobDetailModal / HighlightableMarkdown / LearningPanel / FloatingNote / QuestionCard / AssessmentUnits / VoiceRecorder / AIErrorBox / ConfirmDialog / AnimatedNumber / LoadingDots / EmptyIcons / LevelBadge / KnowledgeGraph / ScoreMap / SkillStatusChip / ElapsedTime / AppTour / MarkdownContent)
 - `frontend/web/pages/` — **14 个** (ResumeList / ResumeEditor / JDAnalysis / SkillLibrary / SkillWorkbench / MockInterviewList / MockInterview / QuizList / QuizSession / QuizExam / QuizRecords / QuizRecordDetail / FeynmanRoomList / FeynmanRoom)
 - `frontend/web/hooks/` — useEntrance / useHighlights
 - `frontend/boss-extension/` — BOSS 直聘 Chrome 扩展 (manifest v3)
 - `frontend/src/` — App.tsx (路由, 16 条) / main.tsx (入口)
 
 **测试**
-- `backend/tests/` — conftest + 16 个测试模块 (health/resumes/templates/skills/jd_analysis/jobs/feynman/feynman_problems/review_pipeline/ai_audit/knowledge_graph/scoring/quiz_sessions/mock_interview/ai_endpoints/test_skill_chat 的 TC-CHAT / TC-PLAN 系列)
+- `backend/tests/` — conftest + 17 个测试模块 (health/resumes/templates/skills/jd_analysis/jobs/feynman/feynman_problems/review_pipeline/ai_audit/knowledge_graph/scoring/quiz_sessions/assessment/mock_interview/ai_endpoints/test_skill_chat 的 TC-CHAT / TC-PLAN 系列)
 - `frontend/tests/` — 17 个 vitest 测试文件 (api_client/models/resume_service/resume_store/skill_store/job_store/feynman_store/chat_store/quiz_store/interview_store/local_cache/highlights/knowledge_graph/score_map/elapsed_time/docx_service/onboarding)
 - `frontend/e2e/` — 5 个 Playwright 规范 (12 个 test)
 
