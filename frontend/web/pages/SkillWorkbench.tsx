@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useSkillStore, type LearningPlan } from "@core/stores/skillStore";
+import { useQuizStore } from "@core/stores/quizStore";
 import ScoreMap, { TIER_CLS, type ScoreMapMode } from "@web/components/ScoreMap";
 import SkillStatusChip from "@web/components/SkillStatusChip";
 import LearningPanel from "@web/components/LearningPanel";
@@ -37,6 +38,8 @@ export default function SkillWorkbench() {
     open: boolean;
     step: { title: string; description: string; topics: string[]; stepNumber: number; estimated_hours: number; type?: string; nodeIds?: string[] };
   } | null>(null);
+  const [assessing, setAssessing] = useState(false);
+  const [assessErr, setAssessErr] = useState<string | null>(null);
 
   useEffect(() => {
     if (!skills.length) void fetchSkills();
@@ -82,6 +85,20 @@ export default function SkillWorkbench() {
     });
   };
 
+  const handleAssess = async () => {
+    if (assessing) return;
+    setAssessing(true);
+    setAssessErr(null);
+    try {
+      const res = await useQuizStore.getState().startAssessment(skillId);
+      navigate(`/quiz/session/${res.session_id}`);
+    } catch {
+      setAssessErr(useQuizStore.getState().error || "初测出题失败，请重试");
+    } finally {
+      setAssessing(false);
+    }
+  };
+
   const nextUnit = plan?.steps.find((st) => unitTops(graph?.nodes ?? null, st).every((n) => graph?.scores?.[n.id]?.score == null)) ?? plan?.steps[0];
   const selectedNode = graph && selected ? findNodes(graph.nodes, [selected])[0] : null;
 
@@ -114,6 +131,17 @@ export default function SkillWorkbench() {
           >
             费曼讲一讲
           </button>
+          {/* 初测要有图谱：单元分落在顶层节点上 */}
+          {graphLoaded && !!graph?.nodes?.length && (
+            <button
+              onClick={handleAssess}
+              disabled={assessing}
+              title="12 道选择题快速摸底，约 10 分钟"
+              className="bg-transparent text-ink border border-hairline rounded-full px-4 py-2 text-sm font-medium hover:bg-surface transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              {assessing ? "出题中…" : "初测"}
+            </button>
+          )}
           <button
             onClick={() => navigate(`/quiz?skill=${skill.id}`)}
             className="bg-transparent text-ink border border-hairline rounded-full px-4 py-2 text-sm font-medium hover:bg-surface transition-all active:scale-95"
@@ -130,6 +158,8 @@ export default function SkillWorkbench() {
           )}
         </div>
       </div>
+
+      {assessErr && <p className="text-[11px] text-red mb-2">{assessErr}</p>}
 
       {summary && (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-5">

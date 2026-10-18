@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useQuizStore } from "@core/stores/quizStore";
 import QuestionCard from "@web/components/QuestionCard";
+import AssessmentUnits from "@web/components/AssessmentUnits";
 import LoadingDots from "@web/components/LoadingDots";
 import AnimatedNumber from "@web/components/AnimatedNumber";
 import { exportQuestionsToPDF } from "@core/services/pdfService";
@@ -28,10 +29,12 @@ export default function QuizRecordDetail() {
     return <div className="text-center py-12 text-muted text-sm animate-fade-in">记录不存在</div>;
   }
 
-  const { questions, answers, mode, status, score, total_questions, correct_count, started_at, completed_at } = currentSession;
+  const { questions, answers, mode, status, score, total_questions, correct_count, completed_at, unit_scores, skill_id, skill_name } = currentSession;
   const resultMap = new Map(answers.map((a) => [a.question_id, a]));
   const isCompleted = status === "completed";
-  const modeLabel = mode === "exam" ? "模拟面试" : "刷题练习";
+  const isAssessment = mode === "assessment";
+  const modeLabel = isAssessment ? "技能初测" : mode === "exam" ? "模拟面试" : "刷题练习";
+  const modeTag = isAssessment ? "初测" : mode === "exam" ? "考试" : "刷题";
 
   return (
     <div className="max-w-3xl mx-auto">
@@ -64,10 +67,19 @@ export default function QuizRecordDetail() {
           <div className="flex items-center gap-3">
             <h2 className="text-lg font-bold text-ink">{modeLabel}</h2>
             <span className={`text-xs rounded-full px-2.5 py-0.5 font-medium ${
-              mode === "exam" ? "bg-amber/10 text-amber" : "bg-blue-light text-blue"
+              mode === "exam" ? "bg-amber/10 text-amber" : isAssessment ? "bg-green/10 text-green" : "bg-blue-light text-blue"
             }`}>
-              {mode === "exam" ? "考试" : "刷题"}
+              {modeTag}
             </span>
+            {isAssessment && skill_name && (
+              <button
+                onClick={() => skill_id && navigate(`/skills/${skill_id}`)}
+                disabled={!skill_id}
+                className="text-xs text-blue disabled:text-muted disabled:cursor-default hover:underline"
+              >
+                {skill_name}
+              </button>
+            )}
           </div>
           {isCompleted && completed_at && (
             <span className="text-xs text-muted">
@@ -97,6 +109,10 @@ export default function QuizRecordDetail() {
           ))}
         </div>
       </div>
+
+      {isAssessment && unit_scores && isCompleted && (
+        <AssessmentUnits units={unit_scores} score={score} correctCount={correct_count} totalQuestions={total_questions} />
+      )}
 
       {/* Questions review */}
       {isCompleted && (

@@ -149,13 +149,16 @@ function ProficiencySlider({ skill: sk }: { skill: Skill }) {
 }
 
 /* ── 技能卡片：回答三件事 —— 图谱长全了没 / 哪块虚 / 要练几步 ── */
-function SkillCard({ skill, expanded, delay, generatingGraph, onToggle, onGenerateGraph, onEdit, onDelete }: {
+function SkillCard({ skill, expanded, delay, generatingGraph, assessing, assessError, onToggle, onGenerateGraph, onAssess, onEdit, onDelete }: {
   skill: Skill;
   expanded: boolean;
   delay: number;
   generatingGraph: boolean;
+  assessing: boolean;
+  assessError: string | null;
   onToggle: () => void;
   onGenerateGraph: () => void;
+  onAssess: () => void;
   onEdit: () => void;
   onDelete: () => void;
 }) {
@@ -230,6 +233,17 @@ function SkillCard({ skill, expanded, delay, generatingGraph, onToggle, onGenera
             {generatingGraph ? "生成中…" : "生成图谱"}
           </button>
         )}
+        {/* 初测只对有图谱的技能开放：单元分要落回图谱顶层节点，没图谱无处可落 */}
+        {skill.has_graph && (
+          <button
+            onClick={onAssess}
+            disabled={assessing}
+            title="12 道选择题快速摸底，约 10 分钟，按图谱单元出分"
+            className="bg-blue text-white rounded-full px-3.5 py-1.5 text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {assessing ? "出题中…" : "初测"}
+          </button>
+        )}
         <button
           onClick={() => navigate(`/skills/${skill.id}`)}
           className="bg-blue-light text-blue rounded-full px-3.5 py-1.5 text-xs font-semibold hover:bg-blue-light/70 transition-colors"
@@ -239,6 +253,7 @@ function SkillCard({ skill, expanded, delay, generatingGraph, onToggle, onGenera
         <button onClick={onEdit} className="text-xs text-slate hover:text-blue transition-colors">编辑</button>
         <button onClick={onDelete} className="text-xs text-red/60 hover:text-red transition-colors ml-auto">删除</button>
       </div>
+      {assessError && <p className="text-[11px] text-red mt-2">{assessError}</p>}
     </div>
   );
 }
@@ -252,6 +267,8 @@ export default function SkillLibrary() {
   const [expandedSkill, setExpandedSkill] = useState<number | null>(null);
   // 正在生成图谱的技能 id。store 的 loadingGraph 是全局的，卡片需要知道是不是「自己」在转
   const [graphFor, setGraphFor] = useState<number | null>(null);
+  const [assessFor, setAssessFor] = useState<number | null>(null);
+  const [assessErr, setAssessErr] = useState<{ id: number; msg: string } | null>(null);
   // 图谱区的两种读法：掌握度 = 分数地图（带分带档），结构 = 网状图（只画结构，不带分）
   const [graphView, setGraphView] = useState<"mastery" | "structure">("mastery");
   // 正在出题的单元（key = skillId-step）与它的错误；按 key 显示，不然每张步骤卡都会挂同一条错误
@@ -468,6 +485,22 @@ export default function SkillLibrary() {
     setGraphFor(null);
   };
 
+  // 技能初测：后端逐单元出题建场，前端只负责跳过去
+  const handleAssess = async (skillId: number) => {
+    if (assessFor !== null) return;
+    setAssessFor(skillId);
+    setAssessErr(null);
+    try {
+      const { startAssessment } = useQuizStore.getState();
+      const res = await startAssessment(skillId);
+      navigate(`/quiz/session/${res.session_id}`);
+    } catch {
+      setAssessErr({ id: skillId, msg: useQuizStore.getState().error || "初测出题失败，请重试" });
+    } finally {
+      setAssessFor(null);
+    }
+  };
+
   // 单元出题（⑥）：把这一块的 node_ids 交给后端，题会挂回块里的节点 ——
   // 答完分数落回图谱，分数地图上这块才亮得起来（不带 node_ids 的题不计分）
   const handleUnitQuiz = async (skillId: number, stepKey: string, nodeIds?: string[]) => {
@@ -621,8 +654,11 @@ export default function SkillLibrary() {
                 expanded={expandedSkill === skill.id}
                 delay={si}
                 generatingGraph={graphFor === skill.id}
+                assessing={assessFor === skill.id}
+                assessError={assessErr?.id === skill.id ? assessErr.msg : null}
                 onToggle={() => toggleExpand(skill.id)}
                 onGenerateGraph={() => handleGenerateGraph(skill.id)}
+                onAssess={() => handleAssess(skill.id)}
                 onEdit={() => setEditingSkill(skill)}
                 onDelete={() => setDeleteSkillTarget(skill.id)}
               />

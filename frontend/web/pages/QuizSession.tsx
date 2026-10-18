@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useQuizStore } from "@core/stores/quizStore";
 import QuestionCard from "@web/components/QuestionCard";
+import AssessmentUnits from "@web/components/AssessmentUnits";
 import LoadingDots from "@web/components/LoadingDots";
 import { exportQuestionsToPDF } from "@core/services/pdfService";
 import { useEntrance, entrance } from "@web/hooks/useEntrance";
@@ -29,17 +30,29 @@ export default function QuizSession() {
   }
 
   const { questions, answers } = currentSession;
+  const isAssessment = currentSession.mode === "assessment";
+  const quizTitle = isAssessment ? "技能初测" : "刷题练习";
+  const correctCount = answers.filter((a) => a.is_correct === true).length;
 
   if (currentSession.status === "completed" || submitted) {
     const resultMap = new Map(answers.map((a) => [a.question_id, a]));
     return (
       <div className="max-w-3xl mx-auto">
         <div className="text-center mb-8" style={entrance(mounted, 0.05)}>
-          <h2 className="text-2xl font-bold text-ink">答题结果</h2>
+          <h2 className="text-2xl font-bold text-ink">{isAssessment ? "初测结果" : "答题结果"}</h2>
           <p className="text-sm text-slate mt-1">
-            共 {questions.length} 题 · 正确 {answers.filter((a) => a.is_correct === true).length} 题
+            共 {questions.length} 题 · 正确 {correctCount} 题
+            {isAssessment && ` · 本场答对率 ${currentSession.score}%`}
           </p>
         </div>
+        {isAssessment && currentSession.unit_scores && (
+          <AssessmentUnits
+            units={currentSession.unit_scores}
+            score={currentSession.score}
+            correctCount={correctCount}
+            totalQuestions={questions.length}
+          />
+        )}
         <div className="space-y-4">
           {questions.map((q, i) => {
             const result = resultMap.get(q.id);
@@ -65,12 +78,15 @@ export default function QuizSession() {
             );
           })}
         </div>
-        <div className="flex justify-center gap-3 mt-8" style={entrance(mounted, 0.2)}>
+        <div className="flex flex-wrap justify-center gap-3 mt-8" style={entrance(mounted, 0.2)}>
           <button
-            onClick={() => navigate("/quiz")}
+            onClick={() => {
+              if (!isAssessment) return navigate("/quiz");
+              return navigate(currentSession.skill_id ? `/skills/${currentSession.skill_id}` : "/skills");
+            }}
             className="bg-transparent text-ink border border-hairline rounded-full px-5 py-2 text-sm font-medium hover:bg-surface transition-all active:scale-95"
           >
-            返回
+            {isAssessment ? (currentSession.skill_id ? "回工作台" : "回技能库") : "返回"}
           </button>
           <button
             onClick={() => navigate("/quiz/records")}
@@ -81,8 +97,8 @@ export default function QuizSession() {
           <button
             onClick={() =>
               exportQuestionsToPDF({
-                title: "刷题练习",
-                subtitle: `共 ${questions.length} 题 · 正确 ${answers.filter((a) => a.is_correct === true).length} 题`,
+                title: quizTitle,
+                subtitle: `共 ${questions.length} 题 · 正确 ${correctCount} 题${isAssessment ? ` · 本场答对率 ${currentSession.score}%` : ""}`,
                 questions,
                 answers,
               })
@@ -108,17 +124,17 @@ export default function QuizSession() {
       {/* Progress header */}
       <div className="flex items-center justify-between mb-6" style={entrance(mounted, 0.05)}>
         <div>
-          <h2 className="text-lg font-bold text-ink">刷题练习</h2>
+          <h2 className="text-lg font-bold text-ink">{quizTitle}</h2>
           <p className="text-xs text-muted mt-0.5">
             已答 {Object.keys(currentAnswers).filter((k) => currentAnswers[Number(k)]?.trim()).length} / {questions.length} 题
           </p>
         </div>
         <div className="flex items-center gap-3">
           <span className="text-xs text-muted bg-surface rounded-full px-3 py-1">
-            倒计时 30:00
+            {isAssessment ? "建议 10 分钟内完成" : "倒计时 30:00"}
           </span>
           <button
-            onClick={() => exportQuestionsToPDF({ title: "刷题练习", subtitle: `共 ${questions.length} 题`, questions })}
+            onClick={() => exportQuestionsToPDF({ title: quizTitle, subtitle: `共 ${questions.length} 题`, questions })}
             className="text-xs text-blue border border-blue/30 rounded-full px-3 py-1 font-medium hover:bg-blue/[0.04] transition-all active:scale-95"
           >
             下载空白题

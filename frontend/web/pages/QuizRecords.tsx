@@ -15,7 +15,7 @@ export default function QuizRecords() {
     fetchSessions();
   }, []);
 
-  const modeLabel = (m: string) => (m === "exam" ? "考试" : "刷题");
+  const modeLabel = (m: string) => (m === "assessment" ? "技能初测" : m === "exam" ? "考试" : "刷题");
   const statusLabel = (s: string) => (s === "completed" ? "已完成" : "进行中");
 
   return (
@@ -76,7 +76,7 @@ export default function QuizRecords() {
                 <tr key={s.id} className="border-t border-hairline hover:bg-surface/50 transition-colors" style={{ opacity: 0, animation: `fade-in 0.3s ease-out ${0.12 + 0.04 * i}s forwards` }}>
                   <td className="px-4 py-3">
                     <span className={`text-xs rounded-full px-2.5 py-0.5 font-medium ${
-                      s.mode === "exam" ? "bg-amber/10 text-amber" : "bg-blue-light text-blue"
+                      s.mode === "exam" ? "bg-amber/10 text-amber" : s.mode === "assessment" ? "bg-green/10 text-green" : "bg-blue-light text-blue"
                     }`}>
                       {modeLabel(s.mode)}
                     </span>

@@ -11,7 +11,7 @@ vi.mock("../core/api/client", () => ({
 
 import { useQuizStore } from "../core/stores/quizStore";
 import { api } from "../core/api/client";
-import type { QuizSession, SessionListItem } from "../core/models/quiz";
+import type { QuizSession, QuizSessionDetail, SessionListItem } from "../core/models/quiz";
 
 function makeSession(over: Partial<SessionListItem> = {}): SessionListItem {
   return {
@@ -79,5 +79,25 @@ describe("TC-STORE-QUIZ: 答题场次", () => {
     await useQuizStore.getState().deleteSession(1);
     expect(useQuizStore.getState().sessions.map((s) => s.id)).toEqual([1]);
     expect(useQuizStore.getState().error).toBe("404 Not Found");
+  });
+
+  it("TC-STORE-QUIZ-005: startAssessment POST 技能 id，清掉旧场次，不动全局 loading", async () => {
+    vi.mocked(api.post).mockResolvedValue({ session_id: 42, skill_id: 7, total_questions: 12 });
+    useQuizStore.setState({ currentSession: { id: 1 } as unknown as QuizSessionDetail, loading: true });
+
+    const res = await useQuizStore.getState().startAssessment(7);
+
+    expect(api.post).toHaveBeenCalledWith("/api/quiz/assessment", { skill_id: 7 });
+    expect(res.session_id).toBe(42);
+    expect(useQuizStore.getState().currentSession).toBeNull();
+    expect(useQuizStore.getState().loading).toBe(true);
+    expect(useQuizStore.getState().error).toBeNull();
+  });
+
+  it("TC-STORE-QUIZ-006: startAssessment 失败 → error 置位并抛出", async () => {
+    vi.mocked(api.post).mockRejectedValue(new Error("409 请先生成知识图谱"));
+
+    await expect(useQuizStore.getState().startAssessment(7)).rejects.toThrow("409");
+    expect(useQuizStore.getState().error).toBe("409 请先生成知识图谱");
   });
 });

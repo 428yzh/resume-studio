@@ -9,9 +9,11 @@ export interface Question {
   created_at: string;
 }
 
+export type QuizMode = "practice" | "exam" | "assessment";
+
 export interface QuizSession {
   id: number;
-  mode: "practice" | "exam";
+  mode: QuizMode;
   question_ids: number[];
   status: "in_progress" | "completed";
   score: number;
@@ -33,9 +35,27 @@ export interface QuizAnswer {
   answered_at: string;
 }
 
+/** 初测单元分：单元 = 图谱顶层节点，只统计本场作答 */
+export interface UnitScore {
+  id: string;
+  title: string;
+  score: number | null;
+  question_count: number;
+  answered: number;
+}
+
 export interface QuizSessionDetail extends QuizSession {
   questions: Question[];
   answers: QuizAnswer[];
+  skill_id?: number | null;
+  skill_name?: string | null;
+  unit_scores?: UnitScore[] | null;
+}
+
+export interface AssessmentStartResponse {
+  session_id: number;
+  skill_id: number;
+  total_questions: number;
 }
 
 export interface GenerateRequest {
@@ -51,7 +71,7 @@ export interface GenerateRequest {
 
 export interface SessionListItem {
   id: number;
-  mode: "practice" | "exam";
+  mode: QuizMode;
   status: "in_progress" | "completed";
   score: number;
   total_questions: number;
