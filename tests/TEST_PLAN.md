@@ -137,6 +137,26 @@ tests/
 - TC-SESSION-005: **删除场次 204，作答记录级联删除**（GAP-1：场次原先只能看不能删）
 - TC-SESSION-006: 删除不存在的场次 → 404
 
+### TC-MI 系列（模拟面试 6 个端点，test_mock_interview.py；AI 函数全部 monkeypatch）
+- TC-MI-001: 创建面试 201，AI 流式片段拼成开场白后落库（question_type=opening）
+- TC-MI-002: 关联 JD 时补全岗位/公司，技术栈 + 核心要求拼进 AI 语境
+- TC-MI-003: AI 异常/空输出 → 仍 201，开场白用兜底文案
+- TC-MI-004: 作答校验 —— 不存在 404 / 已结束 400 / 空回答 400
+- TC-MI-005: SSE 事件顺序 evaluation → difficulty_change → response×N → done；评分写进用户消息 metadata、AI 回复落库、难度写回会话
+- TC-MI-006: 评估与流式都挂 → 按 5 分 + 兜底回复降级，done 照常发
+- TC-MI-007: 列表按消息数算轮次（msg_count//2），`?status=` 过滤生效
+- TC-MI-008: 不存在的面试详情 → 404
+- TC-MI-009: 删除面试返回 ok，消息级联删除；再删 → 404
+- TC-MI-010: 结束面试生成综合评价 + closing 消息；重复结束 400 / 不存在 404
+
+### TC-AI 系列（/api/ai 润色与康奈尔提示，test_ai_endpoints.py）
+- TC-AI-001: 全文润色返回 `{result}`，参数原样透传
+- TC-AI-002: 服务层异常 → 500，detail 带「AI 润色失败」前缀与原始错误
+- TC-AI-003: 流式润色把服务层 chunk 包成 `data:` 事件逐条下发
+- TC-AI-004: 流式润色异常不中断连接，发一条 `{content:"", error, done:true}`
+- TC-AI-005: 康奈尔提示返回服务层结果，参数透传
+- TC-AI-006: 康奈尔提示异常 → 500
+
 ### TC-AUDIT 系列（AI 审计日志 + 防注入，test_ai_audit.py）
 - TC-AUDIT-001: 一次调用落一行 —— feature/status/token/全文 response；L1 加固（system 声明 + `<user_input>` 包裹）
 - TC-AUDIT-002: **feature 取调用方函数名**，跳过共同帧（`Agent.call`：图谱/计划/讲解/复盘；`_chat_json`：费曼定级/覆盖度。不跳则全记成共同帧名，等于没打标签）
@@ -309,6 +329,13 @@ tests/
 - TC-STORE-QUIZ-002: QuizStore createSession POST 题目 id 并返回场次
 - TC-STORE-QUIZ-003: QuizStore deleteSession 调 DELETE 并从列表移除（GAP-1）
 - TC-STORE-QUIZ-004: 删除失败 → 记错误、不抛出，列表不动（与 deleteResume/deleteSkill 一致）
+- TC-STORE-MI-001: InterviewStore startInterview POST 请求并设为当前会话
+- TC-STORE-MI-002: 开启失败 → 记错误并抛给调用方
+- TC-STORE-MI-003: fetchSessions 按状态拼查询串；deleteInterview 从列表移除
+- TC-STORE-MI-004: endInterview 返回综合评价并更新当前会话
+- TC-STORE-MI-005: askQuestion 解析 SSE —— 评分、难度调整、回复拼接、末尾追加 AI 消息（用户消息带评分 metadata）
+- TC-STORE-MI-006: 收到降级文案 → 转入错误态，不追加 AI 消息
+- TC-STORE-MI-007: HTTP 失败 → 记错误，仅保留本地追加的用户消息
 
 ### TC-HL 系列（划词高亮）
 - TC-HL-001: applyHighlights 基础匹配/多处高亮
