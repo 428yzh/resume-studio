@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./fixtures";
 
 test.describe("JD Analysis", () => {
   test("shows JD analysis page with form elements", async ({ page }) => {

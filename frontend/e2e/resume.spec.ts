@@ -1,19 +1,20 @@
-import { test, expect } from "@playwright/test";
-
-const API = "http://localhost:8001";
+import { test, expect } from "./fixtures";
 
 test.describe("Resume CRUD", () => {
   const createdIds: number[] = [];
 
   // 首访导览会在落地页 /resumes 自动弹出并盖住界面，先种上「已看过」标记（导览本身见 onboarding.spec.ts）
-  test.beforeEach(async ({ page }) => {
-    await page.addInitScript(() => localStorage.setItem("onboarding__tour_seen", "1"));
+  test.beforeEach(async ({ page, authUser }) => {
+    await page.addInitScript(
+      (uid) => localStorage.setItem(`onboarding__tour__welcome__u${uid}`, "1"),
+      authUser.id,
+    );
   });
 
-  test.afterEach(async () => {
+  test.afterEach(async ({ page }) => {
     for (const id of createdIds) {
       try {
-        await fetch(`${API}/api/resumes/${id}`, { method: "DELETE" });
+        await page.request.delete(`/api/resumes/${id}`);
       } catch {
         // ignore cleanup errors
       }
@@ -42,12 +43,8 @@ test.describe("Resume CRUD", () => {
   test("displays resume in list and deletes it", async ({ page }) => {
     const title = `E2E-删除-${Date.now()}`;
 
-    // Create a resume via API
-    const res = await fetch(`${API}/api/resumes`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title }),
-    });
+    // Create a resume via API（page.request 与浏览器共享会话 Cookie）
+    const res = await page.request.post("/api/resumes", { data: { title } });
     const resume = await res.json();
     createdIds.push(resume.id);
 
@@ -75,17 +72,15 @@ test.describe("Resume CRUD", () => {
   test("moves a section and persists the new order", async ({ page }) => {
     const title = `E2E-区块移动-${Date.now()}`;
 
-    const res = await fetch(`${API}/api/resumes`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const res = await page.request.post("/api/resumes", {
+      data: {
         title,
         sections: {
           header: { name: "E2E", email: "", phone: "", location: "", title: "" },
           experience: [{ id: "1", company: "A 公司", position: "前端", start_date: "", end_date: "", current: false, description: "d" }],
           education: [{ id: "2", school: "S 大学", degree: "本科", major: "CS", start_date: "", end_date: "" }],
         },
-      }),
+      },
     });
     const resume = await res.json();
     createdIds.push(resume.id);

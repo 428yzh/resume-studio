@@ -19,4 +19,6 @@ COPY app/ ./app/
 EXPOSE 8001
 
 # Run with uvicorn
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]
+# --proxy-headers：nginx 反代后取真实客户端 IP（登录/注册限流按 IP 计数；
+#   不信任转发头的话所有人会被算成 nginx 容器的一个 IP）
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001", "--proxy-headers", "--forwarded-allow-ips=*"]

@@ -1,9 +1,12 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./fixtures";
 
 test.describe("Navigation", () => {
   // 首访导览会在落地页 /resumes 自动弹出并盖住整个界面，先种上「已看过」标记
-  test.beforeEach(async ({ page }) => {
-    await page.addInitScript(() => localStorage.setItem("onboarding__tour_seen", "1"));
+  test.beforeEach(async ({ page, authUser }) => {
+    await page.addInitScript(
+      (uid) => localStorage.setItem(`onboarding__tour__welcome__u${uid}`, "1"),
+      authUser.id,
+    );
   });
 
   test("navigates between all pages", async ({ page }) => {

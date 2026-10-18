@@ -240,6 +240,40 @@ tests/
 - TC-STORE-FEYN-006: FeynmanStore addProblem 手动添加问题
 - TC-STORE-FEYN-007: FeynmanStore setProblemStatus 标记解决 / 重开
 
+### TC-AUTH 系列（账号体系，test_auth.py；真实走注册登录，不覆盖 get_current_user）
+- TC-AUTH-001: 注册 201 + `rp_session` Cookie（HttpOnly / SameSite=Lax / Max-Age）
+- TC-AUTH-002: `INVITE_CODES` 为空 → 注册关闭 403
+- TC-AUTH-003: 邀请码错误 → 403
+- TC-AUTH-004: 重复邮箱（大小写不同）→ 409
+- TC-AUTH-005: 参数校验（邮箱格式 / 密码长度）；邮箱 strip + 小写入库
+- TC-AUTH-006: 登录成功下发 Cookie；错密码与未知邮箱同为 401「邮箱或密码错误」（未知邮箱也跑 dummy scrypt，防时序探测）
+- TC-AUTH-007: 无 Cookie 访问 `/api/auth/me` 与业务端点 → 401，`/health` 仍 200
+- TC-AUTH-008: 登出删会话行，Cookie 再用 → 401
+- TC-AUTH-009: 过期会话 → 401
+- TC-AUTH-010: 登录限流 10 次/分 → 429 + Retry-After
+- TC-AUTH-011: CSRF Origin 校验 —— 跨源 POST 403；无 Origin 放行
+- TC-AUTH-012: `X-Extension-Token` 只对 `/api/jd/from-boss`、`/api/jd/by-url/summary` 生效，落到首个用户；其他端点仍 401
+- TC-AUTH-013: scrypt 哈希 roundtrip / 坏格式返回 False / 同密码不同盐
+- TC-AUTH-014: `_ensure_user_columns` 幂等（老库补 8 张表的 user_id + 索引）
+- TC-AUTH-015: 库里存的不是明文密码
+
+### TC-USER 系列（多租户数据隔离，test_user_isolation.py）
+- TC-USER-001: 首个注册用户接管 8 张根表所有 `user_id IS NULL` 的存量行；`templates` 不动
+- TC-USER-002: 第二个用户不接管 NULL 行
+- TC-USER-003: 简历跨用户 get/put/delete → 404，列表不可见
+- TC-USER-004: JD 跨用户 → 404/列表不可见；by-url 按用户去重
+- TC-USER-005: JD 关联 `resume_id` 必须属于本人
+- TC-USER-006: 技能跨用户读写 → 404；子路由（资源/面试题/笔记/图谱/计划）同样校验归属
+- TC-USER-007: 同名技能两人可各自创建（查重按用户）
+- TC-USER-008: 别人的答题记录不进我的图谱分（`_node_evidence` 按 user 过滤）
+- TC-USER-009: `explain-topic` 传别人的 skill_id → 404（不被 500 吞掉）
+- TC-USER-010: 题目跨用户 → 404；列表不可见
+- TC-USER-011: 场次创建时逐个校验 `question_ids` 归属；跨用户场次 → 404
+- TC-USER-012: 模拟面试跨用户 → 404
+- TC-USER-013: 费曼房间跨用户 → 404
+- TC-USER-014: 岗位缓存按用户隔离；A 刷新不清 B 的缓存
+- TC-USER-015: bulk 导入的同名跳过也按用户判定
+
 ## 前端测试用例
 
 ### TC-MODEL 系列
@@ -317,8 +351,17 @@ tests/
 - TC-E2E-SKILLS-001（重挂回归，2026-10-08）：触发一次纯本地 state 重渲染（开/关添加表单），断言先前捕获的卡片 DOM 节点 `isConnected` 仍为 true。内联组件定义（组件体内写 `function SkillCard`）会让父级每次重渲染换掉组件类型 → 整张网格卸载重挂 → 卡片入场动画重播 = 「一打字整页刷新」；重挂则旧节点 detach，断言失败。
 - TC-E2E-RESUME-001（区块移动，resume.spec.ts）：编辑器里把「教育背景」上移一格 → 列表顺序立刻变 → 保存（等 PUT 200）→ 刷新后顺序仍在（顺序真的落进 `sections.__order`，不是前端临时态）。清理由 describe 的 afterEach API DELETE 兜底
 - 坑：`allTextContents()` 不等渲染，刷新后立刻读会读到空数组 —— 用例用 `expect.poll` 等顺序出现
-- TC-E2E-TOUR-001（首访导览，onboarding.spec.ts）：全新 context（Playwright 默认无 localStorage）→ 进 `/resumes` 弹「欢迎使用 Resume Pro」→ 关闭 → 标记落 `onboarding__tour__welcome` → 刷新等 900ms 不再弹。jd-result 导览需真跑一次 AI 分析，e2e 无 key（降级壳不置开关）弹不出 → 人工冒烟
-- 坑：导览会盖住整页，且只在落地页 `/resumes` 弹 —— 访问该路径的 spec（navigation / resume）必须 `addInitScript` 预置看过键，否则连导航都点不到（它们种的是旧键 `onboarding__tour_seen`，靠迁移对 welcome 继续生效）；断言「不再弹」要先等过 400ms 的延迟窗口，否则「还没弹」会被误当成「不弹了」
+- TC-E2E-TOUR-001（首访导览，onboarding.spec.ts）：全新 context（Playwright 默认无 localStorage）→ 进 `/resumes` 弹「欢迎使用 Resume Pro」→ 关闭 → 标记落 `onboarding__tour__welcome__u{userId}`（按用户隔离）→ 刷新等 900ms 不再弹。jd-result 导览需真跑一次 AI 分析，e2e 无 key（降级壳不置开关）弹不出 → 人工冒烟
+- TC-E2E-AUTH-001（auth.spec.ts，未登录 test，不挂 fixtures）：访问 `/resumes` → 被挡到 `/login`
+- TC-E2E-AUTH-002：UI 注册（邀请码）→ `/resumes`，右上角显示邮箱 → 退出回 `/login` → 再登录回 `/resumes`
+- 登录态：其余 spec 从 `e2e/fixtures.ts` 导入 `test`，auto fixture 注册/登录一次并把会话 Cookie 种进每个新 context（整个进程只登录一次 —— 登录限流 10 次/分，逐用例登录会撞 429）。裸 `fetch` 清理全部换成 `page.request`（共享 Cookie）
+- E2E 跑独立库：playwright.config 后端 `DATABASE_URL=.../e2e.db`、`INVITE_CODES=e2e-invite`、`reuseExistingServer: false`（跑之前先停开发后端；复用开发库会让 E2E 账号接管开发数据）
+- 坑：导览会盖住整页，且只在落地页 `/resumes` 弹 —— 访问该路径的 spec（navigation / resume）必须 `addInitScript` 预置 scoped 看过键，否则连导航都点不到；断言「不再弹」要先等过 400ms 的延迟窗口，否则「还没弹」会被误当成「不弹了」
+
+### TC-STORE-AUTH 系列（authStore.test.ts）
+- TC-STORE-AUTH-001: fetchMe 成功写入 user + initialized；401 置空也置 initialized；并发只发一次请求（StrictMode 双跑）
+- TC-STORE-AUTH-002: login / register 写入 user（register 带 invite_code）
+- TC-STORE-AUTH-003: logout 调端点、失败也清空 user（随后整页回 /login）
 
 ### TC-STORE 系列
 - TC-STORE-RESUME-001: ResumeStore 创建简历
@@ -370,7 +413,8 @@ tests/
 ### TC-API 系列
 - TC-API-001: GET 请求处理
 - TC-API-002: POST 请求处理
-- TC-API-003: 错误响应处理
+- TC-API-003: 错误响应处理（JSON detail；空错误体退回 `HTTP {status}`，不再抛 SyntaxError）
+- TC-API-004: 业务端点 401 抛 `ApiError.status=401` 并派发 `auth:unauthorized` 事件；`/api/auth/*` 的 401（密码错）不派发
 
 ## 运行命令
 

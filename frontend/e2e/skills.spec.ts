@@ -1,6 +1,5 @@
-import { test, expect, type Page } from "@playwright/test";
-
-const API = "http://localhost:8001";
+import { test, expect } from "./fixtures";
+import type { Page } from "@playwright/test";
 
 /** 技能卡片（表格改卡片后，role="cell" 不再存在，改用卡片锚点） */
 const card = (page: Page, name: string) =>
@@ -9,10 +8,10 @@ const card = (page: Page, name: string) =>
 test.describe("Skill Library", () => {
   const createdIds: number[] = [];
 
-  test.afterEach(async () => {
+  test.afterEach(async ({ page }) => {
     for (const id of createdIds) {
       try {
-        await fetch(`${API}/api/skills/${id}`, { method: "DELETE" });
+        await page.request.delete(`/api/skills/${id}`);
       } catch {
         // ignore cleanup errors
       }
@@ -29,7 +28,7 @@ test.describe("Skill Library", () => {
     await addForm.getByRole("button", { name: "确认添加" }).click();
     await expect(card(page, name)).toBeVisible({ timeout: 5000 });
 
-    const skills = await (await fetch(`${API}/api/skills`)).json();
+    const skills = await (await page.request.get("/api/skills")).json();
     const skill = skills.find((s: { name: string }) => s.name === name);
     if (skill) createdIds.push(skill.id);
     return skill;
