@@ -19,7 +19,6 @@ from app.api.skills import router as skill_router
 from app.api.ai import router as ai_router
 from app.api.jobs import router as jobs_router
 from app.api.quiz import router as quiz_router
-from app.api.mock_interview import router as mock_interview_router
 from app.api.feynman import router as feynman_router
 
 # app.* 下的 logger.info（如 AI 评审打点 `[评审临时]`）默认没有 handler，INFO 会被静默丢弃。
@@ -72,7 +71,7 @@ app.include_router(auth_router)
 # 其余业务路由统一要求登录；需要归属对象的 handler 再单独 Depends(get_current_user)
 for _router in (
     resume_router, template_router, jd_router, skill_router, ai_router,
-    jobs_router, quiz_router, mock_interview_router, feynman_router,
+    jobs_router, quiz_router, feynman_router,
 ):
     app.include_router(_router, dependencies=[Depends(get_current_user)])
 

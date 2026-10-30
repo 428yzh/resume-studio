@@ -23,7 +23,6 @@ from app.models.jd_analysis import JDAnalysis
 from app.models.skill import Skill
 from app.models.job import Job
 from app.models.quiz import Question, QuizSession
-from app.models.mock_interview import MockInterview
 from app.models.feynman import FeynmanTopic
 
 SESSION_COOKIE_NAME = "rp_session"
@@ -37,7 +36,7 @@ _EXTENSION_PATHS = {"/api/jd/from-boss", "/api/jd/by-url/summary"}
 
 # 首个用户要接管的存量行（账号系统上线前 user_id 全是 NULL）
 _LEGACY_OWNED_MODELS = (
-    Resume, JDAnalysis, Skill, Job, Question, QuizSession, MockInterview, FeynmanTopic,
+    Resume, JDAnalysis, Skill, Job, Question, QuizSession, FeynmanTopic,
 )
 
 

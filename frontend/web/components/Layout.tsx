@@ -9,7 +9,6 @@ const navItems = [
   { to: "/resumes", label: "简历管理", tour: "nav-resumes" },
   { to: "/jd", label: "JD 分析", tour: "nav-jd" },
   { to: "/quiz", label: "面试题库", tour: "nav-quiz" },
-  { to: "/mock-interview", label: "模拟面试", tour: "nav-mock" },
   { to: "/skills", label: "技能库", tour: "nav-skills" },
 ];
 

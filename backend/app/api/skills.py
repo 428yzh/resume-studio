@@ -285,7 +285,7 @@ async def chat_note(
             logger.warning(f"问一问取图谱块失败，按无块降级: {e}")
 
     async def event_stream():
-        # 服务层只吐裸 JSON，SSE 帧由路由层包（同 feynman/mock-interview）
+        # 服务层只吐裸 JSON，SSE 帧由路由层包（同 feynman）
         async for chunk in notes_chat_stream(
             skill.name, skill.notes or "", note.cornell,
             _render_graph_for_prompt(block) if block else "",

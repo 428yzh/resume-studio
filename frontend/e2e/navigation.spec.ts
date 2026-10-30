@@ -36,10 +36,6 @@ test.describe("Navigation", () => {
     await nav.getByRole("link", { name: "面试题库" }).click();
     await expect(page.getByRole("heading", { name: "面试题库", exact: true })).toBeVisible();
 
-    // Mock interview list
-    await nav.getByRole("link", { name: "模拟面试" }).click();
-    await expect(page.getByRole("heading", { name: "模拟面试", exact: true })).toBeVisible();
-
     // Back to resume list
     await nav.getByRole("link", { name: "简历管理" }).click();
     await expect(page.getByRole("heading", { name: "我的简历", exact: true })).toBeVisible();

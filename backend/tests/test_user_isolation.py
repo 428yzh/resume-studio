@@ -7,7 +7,6 @@ from sqlalchemy import select
 from app.models.feynman import FeynmanTopic
 from app.models.jd_analysis import JDAnalysis
 from app.models.job import Job
-from app.models.mock_interview import MockInterview
 from app.models.quiz import Question, QuizAnswer, QuizSession
 from app.models.resume import Resume
 from app.models.skill import Skill
@@ -48,13 +47,12 @@ def _legacy_rows() -> list:
         Job(title="存量岗位"),
         Question(type="single_choice", question_text="存量题"),
         QuizSession(mode="practice", question_ids="[]"),
-        MockInterview(),
         FeynmanTopic(name="存量房间"),
     ]
 
 
 async def test_first_user_claims_legacy_rows(client_factory, db_session):
-    """TC-USER-001: 第一个注册用户接管 8 张表的 user_id IS NULL 行"""
+    """TC-USER-001: 第一个注册用户接管 7 张表的 user_id IS NULL 行"""
     legacy = _legacy_rows()
     db_session.add_all(legacy)
     await db_session.commit()
@@ -256,29 +254,7 @@ async def test_quiz_session_isolation(client_factory):
     assert (await b.delete(f"/api/quiz/sessions/{sid}")).status_code == 404
 
 
-# ─── 模拟面试 / 费曼 / 岗位 ───────────────────────────────────
-
-async def _fake_stream(*args, **kwargs):
-    yield json.dumps({"content": "你好，请自我介绍", "done": True})
-
-
-async def test_mock_interview_isolation(client_factory, monkeypatch):
-    """TC-USER-012: 面试列表/详情/作答/结束/删除按用户隔离"""
-    monkeypatch.setattr("app.api.mock_interview.mock_interview_stream", _fake_stream)
-    (a, _), (b, _) = await _two_users(client_factory)
-
-    iid = (await a.post(
-        "/api/mock-interview/start", json={"position": "前端"}
-    )).json()["id"]
-
-    assert (await b.get("/api/mock-interview/list")).json() == []
-    assert (await b.get(f"/api/mock-interview/{iid}")).status_code == 404
-    assert (await b.post(
-        f"/api/mock-interview/{iid}/answer", json={"content": "hi"}
-    )).status_code == 404
-    assert (await b.post(f"/api/mock-interview/{iid}/end")).status_code == 404
-    assert (await b.delete(f"/api/mock-interview/{iid}")).status_code == 404
-
+# ─── 费曼 / 岗位 ───────────────────────────────────
 
 async def test_feynman_isolation(client_factory):
     """TC-USER-013: 费曼房间列表/详情/发消息/问题/报告/删除按用户隔离"""

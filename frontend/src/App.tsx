@@ -17,8 +17,6 @@ const QuizSession = lazy(() => import("@web/pages/QuizSession"));
 const QuizExam = lazy(() => import("@web/pages/QuizExam"));
 const QuizRecords = lazy(() => import("@web/pages/QuizRecords"));
 const QuizRecordDetail = lazy(() => import("@web/pages/QuizRecordDetail"));
-const MockInterviewList = lazy(() => import("@web/pages/MockInterviewList"));
-const MockInterview = lazy(() => import("@web/pages/MockInterview"));
 const FeynmanRoomList = lazy(() => import("@web/pages/FeynmanRoomList"));
 const FeynmanRoom = lazy(() => import("@web/pages/FeynmanRoom"));
 
@@ -36,8 +34,6 @@ export default function App() {
         <Route path="/jd" element={<JDAnalysis />} />
         <Route path="/skills" element={<SkillLibrary />} />
         <Route path="/skills/:id" element={<SkillWorkbench />} />
-        <Route path="/mock-interview" element={<MockInterviewList />} />
-        <Route path="/mock-interview/:id" element={<MockInterview />} />
         <Route path="/quiz" element={<QuizList />} />
         <Route path="/quiz/session/:id" element={<QuizSession />} />
         <Route path="/quiz/exam/:id" element={<QuizExam />} />

@@ -22,11 +22,11 @@ class Base(DeclarativeBase):
     pass
 
 
-# 有 user_id 的 8 张根表（子表通过父记录继承归属）。
+# 有 user_id 的 7 张根表（子表通过父记录继承归属）。
 # 新库由 create_all 建列；老库靠 _ensure_user_columns 补，两边的列名/索引名必须一致。
 _USER_SCOPED_TABLES = (
     "resumes", "jd_analyses", "skills", "jobs",
-    "questions", "quiz_sessions", "mock_interviews", "feynman_topics",
+    "questions", "quiz_sessions", "feynman_topics",
 )
 
 
@@ -77,7 +77,6 @@ async def init_db():
         from app.models.job import Job  # noqa
         from app.models.skill import Skill, LearningResource, InterviewQuestion, SkillNote  # noqa
         from app.models.quiz import Question, QuizSession, QuizAnswer  # noqa
-        from app.models.mock_interview import MockInterview, MockInterviewMessage  # noqa
         from app.models.feynman import FeynmanTopic, FeynmanMessage, FeynmanProblem  # noqa
         from app.models.ai_cache import AiCache  # noqa
         await conn.run_sync(Base.metadata.create_all)
@@ -85,22 +84,9 @@ async def init_db():
         await conn.run_sync(_ensure_new_columns)
         await conn.run_sync(_drop_obsolete_tables)
 
-        # Migrate: add new columns to mock_interviews if missing
         # 只吞 "duplicate column" 这一种 OperationalError；写错表名/库被锁等真问题必须炸出来
         from sqlalchemy import text
         from sqlalchemy.exc import OperationalError
-        try:
-            await conn.execute(text(
-                "ALTER TABLE mock_interviews ADD COLUMN interview_type VARCHAR(20) DEFAULT 'comprehensive'"
-            ))
-        except OperationalError:
-            pass  # column already exists
-        try:
-            await conn.execute(text(
-                "ALTER TABLE mock_interviews ADD COLUMN difficulty_level VARCHAR(10) DEFAULT 'mid'"
-            ))
-        except OperationalError:
-            pass  # column already exists
         try:
             await conn.execute(text(
                 "ALTER TABLE feynman_topics ADD COLUMN weak_points TEXT"
