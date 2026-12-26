@@ -1,6 +1,40 @@
-version: "3.8"
-
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: resume-app-postgres
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-resumeapp}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-resumeapp}
+      - POSTGRES_DB=${POSTGRES_DB:-resume_app}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    ports:
+      # 只给本地开发用：宿主机 uvicorn 连 localhost:5432。
+      # 生产部署时把它删掉，容器之间走 compose 内网就够了。
+      - "5432:5432"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-resumeapp} -d $${POSTGRES_DB:-resume_app}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  # 网站流量统计（PV / UV / 来源 / 停留）。复用同一个 postgres，独立 umami 库。
+  # 镜像必须走南京大学 ghcr 镜像源：官方 docker.umami.is 已 403，ghcr.io 国内拉不动。
+  umami:
+    image: ghcr.nju.edu.cn/umami-software/umami:postgresql-latest
+    container_name: resume-app-umami
+    environment:
+      - DATABASE_TYPE=postgresql
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-resumeapp}:${POSTGRES_PASSWORD:-resumeapp}@postgres:5432/umami
+      - APP_SECRET=${UMAMI_APP_SECRET:-change-me-in-production}
+    ports:
+      - "3001:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
   backend:
     build:
       context: ./backend
@@ -10,10 +44,21 @@ services:
       - "8001:8001"
     environment:
       - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
-      - DEEPSEEK_BASE_URL=https://api.deepseek.com
-      - CORS_ORIGINS=http://localhost:80,http://localhost:5173
-      - DATABASE_URL=sqlite+aiosqlite:///./data/resume_app.db
+      - DEEPSEEK_BASE_URL=${DEEPSEEK_BASE_URL:-https://opencode.ai/inference/go/openai/v1}
+      - DEEPSEEK_MODEL=${DEEPSEEK_MODEL:-deepseek-v4.1-flash}
+      - DEEPSEEK_SEARCH_API_KEY=${DEEPSEEK_SEARCH_API_KEY:-}
+      - DEEPSEEK_SEARCH_BASE_URL=${DEEPSEEK_SEARCH_BASE_URL:-https://api.deepseek.com}
+      - DEEPSEEK_SEARCH_MODEL=${DEEPSEEK_SEARCH_MODEL:-deepseek-v4-flash}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:80,http://localhost:5173}
+      # 生产库 = 本编排里的 postgres 服务
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://resumeapp:resumeapp@postgres:5432/resume_app}
       - INVITE_CODES=${INVITE_CODES:-}
+      - OWNER_USER_ID=${OWNER_USER_ID:-1}
+      - AI_ENABLED=${AI_ENABLED:-true}
+      - AUDIT_RETENTION_DAYS=${AUDIT_RETENTION_DAYS:-30}
+      - PROMPT_VERSION=${PROMPT_VERSION:-2026-11-08}
+      - TRUTH_SYNC_ENABLED=${TRUTH_SYNC_ENABLED:-true}
+      - TRUTH_SYNC_CONCURRENCY=${TRUTH_SYNC_CONCURRENCY:-3}
       - SESSION_COOKIE_SECURE=${SESSION_COOKIE_SECURE:-false}
       - EXTENSION_TOKEN=${EXTENSION_TOKEN:-}
       - SMTP_HOST=${SMTP_HOST:-}
@@ -24,9 +69,11 @@ services:
       - SMTP_TLS=${SMTP_TLS:-ssl}
       - APP_BASE_URL=${APP_BASE_URL:-http://localhost}
     volumes:
-      - resume-data:/app/data
       - ./logs:/app/logs   # AI 审计日志（纯文件 logger，不走 stdout）
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
       interval: 10s
@@ -46,4 +93,4 @@ services:
     restart: unless-stopped
 
 volumes:
-  resume-data:
+  pg-data:

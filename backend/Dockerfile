@@ -2,7 +2,7 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install system dependencies for aiosqlite
+# aiosqlite 需要 libsqlite3；asyncpg 是纯 wheel，不用额外系统依赖
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libsqlite3-dev \
     && rm -rf /var/lib/apt/lists/*
