@@ -43,6 +43,57 @@ describe("TC-STORE-SKILL-002: SkillStore update proficiency", () => {
   });
 });
 
+describe("TC-STORE-SKILL-004: analyzeJD 连点只发一次请求", () => {
+  it("同一份 JD 并发调用复用同一次请求（错误页连点重试不再建多条分析）", async () => {
+    vi.clearAllMocks();
+    useSkillStore.setState({ analyses: [], loading: false, error: null, currentAnalysis: null });
+
+    const analysis = {
+      id: 7, company: "甲", position: "前端", title: "前端", jd_text: "JD",
+      tech_stack: [], analysis_result: {}, resume_id: null, job_url: "", created_at: "",
+    };
+    let resolve!: (v: typeof analysis) => void;
+    vi.mocked(api.post).mockImplementation(() => new Promise((r) => { resolve = r; }));
+
+    const first = useSkillStore.getState().analyzeJD("JD 文本", "甲", "前端");
+    const second = useSkillStore.getState().analyzeJD("JD 文本", "甲", "前端");
+    resolve(analysis);
+
+    const [a, b] = await Promise.all([first, second]);
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(a).toEqual(analysis);
+    expect(b).toEqual(analysis);
+    expect(useSkillStore.getState().analyses).toHaveLength(1);
+  });
+});
+
+describe("TC-STORE-SKILL-006: JD 分析等待态与取消", () => {
+  it("分析中记录计时锚点；取消后收掉等待态，且不当成错误", async () => {
+    vi.clearAllMocks();
+    useSkillStore.setState({ analyses: [], loading: false, error: null, currentAnalysis: null, jdAnalyzeStartedAt: null });
+
+    vi.mocked(api.post).mockImplementation((_url, _body, signal) =>
+      new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => {
+          reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+        });
+      }));
+
+    const task = useSkillStore.getState().analyzeJD("JD 取消用例", "甲", "前端");
+    // 计时锚点写在 store：切页 / 组件重挂都不归零
+    expect(useSkillStore.getState().jdAnalyzeStartedAt).not.toBeNull();
+    expect(useSkillStore.getState().loading).toBe(true);
+
+    useSkillStore.getState().cancelAnalyzeJD();
+    await expect(task).rejects.toThrow();
+
+    expect(useSkillStore.getState().jdAnalyzeStartedAt).toBeNull();
+    expect(useSkillStore.getState().loading).toBe(false);
+    expect(useSkillStore.getState().error).toBeNull();
+    expect(useSkillStore.getState().currentAnalysis).toBeNull();
+  });
+});
+
 describe("TC-STORE-SKILL-003: SkillStore filter by category", () => {
   it("should filter correctly on fetch", async () => {
     vi.mocked(api.get).mockResolvedValue([

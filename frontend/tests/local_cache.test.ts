@@ -8,7 +8,7 @@ import { api } from "../core/api/client";
 import {
   cacheGet, cacheSet, cacheDel, cacheGetJSON,
   explainCacheKey, topicCacheKey, promptsCacheKey, topicsCacheKey,
-  questionsCacheKey, hasQuestions,
+  questionsCacheKey, hasQuestions, resourcesCacheKey, appendResources,
 } from "../core/services/localCache";
 
 const mockGet = api.get as ReturnType<typeof vi.fn>;
@@ -57,11 +57,21 @@ describe("TC-CACHE: 服务端 AI 结果缓存", () => {
   });
 
   it("键固定（前后端共用这套名字，别改名）", () => {
-    expect(explainCacheKey(3, 2)).toBe("explain__3__step2");
-    expect(topicCacheKey(3, 2, "闭包")).toBe("topic__3__step2__闭包");
-    expect(promptsCacheKey(3, 2)).toBe("cornell_prompts__3__step2");
-    expect(topicsCacheKey(3, 2)).toBe("explain_topics__3__step2");
+    expect(explainCacheKey(3, 2)).toBe("explain_v3__3__step2");
+    expect(topicCacheKey(3, 2, "闭包")).toBe("topic_v3__3__step2__闭包");
+    expect(promptsCacheKey(3, 2)).toBe("cornell_prompts_v4__3__step2");
+    expect(topicsCacheKey(3, 2)).toBe("explain_topics_v2__3__step2");
+    expect(resourcesCacheKey(3, 2)).toBe("resources__3__step2");
+    expect(resourcesCacheKey(3, 2, "闭包")).toBe("resources__3__step2__闭包");
     expect(questionsCacheKey("React", "熟悉")).toBe("jd_questions__React__熟悉");
+  });
+
+  it("appendResources：资源块拼到末尾；旧缓存已有资源块时绝不追加第二份", () => {
+    const block = "\n\n---\n\n## 参考资源\n\n- [文章](https://a.com)";
+    expect(appendResources("## 正文", block)).toBe("## 正文" + block);
+    expect(appendResources("## 正文", "")).toBe("## 正文");
+    // 旧缓存（资源曾经内联在讲解里）→ 原样返回
+    expect(appendResources("## 正文" + block, block)).toBe("## 正文" + block);
   });
 
   it("hasQuestions：空题列表不算「已加载」—— 否则缓存分支永久命中，再点也不再调 AI", () => {

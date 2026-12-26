@@ -50,7 +50,7 @@ test.describe("Resume CRUD", () => {
 
     // Verify it shows in the list
     await page.goto("/resumes", { waitUntil: "networkidle" });
-    const card = page.locator(`//h3[contains(text(),"${title}")]/../..`);
+    const card = page.locator("li").filter({ hasText: title });
     await expect(card).toBeVisible({ timeout: 5000 });
 
     // Delete via UI（需确认弹窗）。等 DELETE 真的返回，别只断言卡片没了 ——
@@ -67,6 +67,31 @@ test.describe("Resume CRUD", () => {
     // API cleanup: remove from tracking since UI delete succeeded
     const idx = createdIds.indexOf(resume.id);
     if (idx > -1) createdIds.splice(idx, 1);
+  });
+
+  test("预览把描述按 Markdown 渲染（列表 + 加粗）", async ({ page }) => {
+    const title = `E2E-Markdown-${Date.now()}`;
+    const res = await page.request.post("/api/resumes", {
+      data: {
+        title,
+        sections: {
+          header: { name: "E2E", email: "", phone: "", location: "", title: "" },
+          experience: [{
+            id: "1", company: "A 公司", position: "前端", start_date: "", end_date: "", current: false,
+            description: "- 主导 **性能优化**\n- 支撑 10 万 DAU",
+          }],
+        },
+      },
+    });
+    const resume = await res.json();
+    createdIds.push(resume.id);
+
+    await page.goto(`/resumes/${resume.id}`, { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: "预览", exact: true }).click();
+
+    await expect(page.locator("strong", { hasText: "性能优化" })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByText("支撑 10 万 DAU")).toBeVisible();
+    await expect(page.getByText("•").first()).toBeVisible();
   });
 
   test("moves a section and persists the new order", async ({ page }) => {

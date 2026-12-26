@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { skillTotal, statusOf, tierOf } from "../core/models/skill";
 import type { GraphNode, GraphSummary, NodeScore } from "../core/models/skill";
 
-/* 分数档的边界和「总分只数有分的块」是整张分数地图的判据，
+/* 分数档的边界和「总分只数有分的块」是知识图谱上色与中心总分的判据，
    错一档界面就把「有缝」画成「基本可用」—— 用户照着它决定学不学 */
 
 describe("TC-SCORE-VIZ-001: tierOf 分档", () => {

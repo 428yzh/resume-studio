@@ -28,10 +28,22 @@ function makeTopic(over: Partial<FeynmanTopic> = {}): FeynmanTopic {
     weak_points: [],
     knowledge_points: [],
     covered_points: [],
+    mentioned_points: [],
     problems: [],
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
     messages: [],
+    evidence: [],
+    rubric_state: {
+      dimensions: {
+        accuracy: { stable: null, latest: null, count: 0, effective: null },
+        simplification: { stable: null, latest: null, count: 0, effective: null },
+        causality: { stable: null, latest: null, count: 0, effective: null },
+        boundary: { stable: null, latest: null, count: 0, effective: null },
+        transfer: { stable: null, latest: null, count: 0, effective: null },
+      },
+      ready: false,
+    },
     ...over,
   };
 }
@@ -46,6 +58,7 @@ function makeListItem(over: Partial<FeynmanTopicListItem> = {}): FeynmanTopicLis
     breadth_left: 2,
     depth_left: 2,
     weak_points: [],
+    topic_ids: [],
     has_problems: false,
     total_messages: 0,
     created_at: new Date().toISOString(),
@@ -65,10 +78,10 @@ function sseResponse(chunks: string[]): Response {
   return new Response(stream, { status: 200 });
 }
 
-const SSE_LEVEL = `data: {"type": "level", "level": 2, "action": "ask_example"}\n\n`;
+const SSE_DIAG = `data: {"type": "diagnosis", "action": "socratic", "focus_dimension": "accuracy", "node_id": "1", "dimensions": [{"dimension": "accuracy", "score": 0.6, "evidence": ["管理状态"], "judge_reason": "讲到了", "missing": [], "follow_up": [], "confidence": "high", "node_id": "1"}], "term_issues": [], "hard_error": false, "ready": false, "covered_children": [{"node_id": "1.1", "evidence": ["管理状态"]}], "coverage": 0.5, "degraded": false}\n\n`;
 const SSE_RESP1 = `data: {"type": "response", "content": "我复述一下", "done": false}\n\n`;
 const SSE_RESP2 = `data: {"type": "response", "content": "你的讲解", "done": false}\n\n`;
-const SSE_DONE = `data: {"type": "done", "done": true, "level": 2, "action": "ask_example"}\n\n`;
+const SSE_DONE = `data: {"type": "done", "done": true, "action": "socratic", "focus_dimension": "accuracy", "ready": false, "degraded": false}\n\n`;
 
 describe("TC-STORE-FEYN-001: fetchTopics 加载房间列表", () => {
   beforeEach(() => {
@@ -90,8 +103,9 @@ describe("TC-STORE-FEYN-002: createTopic 创建房间", () => {
     const mock = makeTopic({ id: 9, name: "React Hooks" });
     vi.mocked(api.post).mockResolvedValue(mock);
 
-    const result = await useFeynmanStore.getState().createTopic({ name: "React Hooks" });
-    expect(api.post).toHaveBeenCalledWith("/api/feynman/topics", { name: "React Hooks" });
+    const req = { skill_id: 1, node_ids: ["1"] };
+    const result = await useFeynmanStore.getState().createTopic(req);
+    expect(api.post).toHaveBeenCalledWith("/api/feynman/topics", req);
     expect(result.id).toBe(9);
   });
 });
@@ -123,46 +137,51 @@ describe("TC-STORE-FEYN-004: fetchTopic 加载房间详情", () => {
 describe("TC-STORE-FEYN-005: sendMessage SSE 定级流式", () => {
   beforeEach(() => {
     useFeynmanStore.setState({
-      rooms: { 1: { topic: makeTopic(), streamingContent: "", streamingLevel: null, streamingAction: "", isStreaming: false } },
+      rooms: { 1: { topic: makeTopic(), streamingContent: "", streamingDiagnosis: null, isStreaming: false } },
     });
   });
 
-  it("流式收到 level + content，AI 消息带等级徽章，同步后端预算", async () => {
+  it("流式收到 diagnosis + content，AI 消息带动作，同步五维证据", async () => {
     // 分 3 块传输，测 buffer 拼接
     const chunks = [
-      SSE_LEVEL + SSE_RESP1.slice(0, 20),
+      SSE_DIAG + SSE_RESP1.slice(0, 20),
       SSE_RESP1.slice(20) + SSE_RESP2,
       SSE_DONE,
     ];
     const fetchMock = vi.fn().mockResolvedValue(sseResponse(chunks));
     vi.stubGlobal("fetch", fetchMock);
 
-    // done 后 fetchTopic 同步预算（后端返回完整历史：user + ai）
+    // done 后 fetchTopic 同步证据（后端返回完整历史：user + ai）
     const updated = makeTopic({
       id: 1,
-      level: 2,
       messages: [
         { id: 1, role: "user", content: "React Hooks 是管理状态用的。", level: null, action: "teaching", created_at: "" },
-        { id: 2, role: "ai", content: "我复述一下你的讲解", level: 2, action: "ask_example", created_at: "" },
+        { id: 2, role: "ai", content: "我复述一下你的讲解", level: null, action: "socratic", created_at: "" },
       ],
     });
     vi.mocked(api.get).mockResolvedValue(updated);
 
-    await useFeynmanStore.getState().sendMessage(1, "React Hooks 是管理状态用的。");
+    await useFeynmanStore.getState().sendMessage(1, "React Hooks 是管理状态用的。", "1");
 
     expect(fetchMock).toHaveBeenCalledWith("/api/feynman/topics/1/message", expect.objectContaining({ method: "POST" }));
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      content: "React Hooks 是管理状态用的。",
+      node_id: "1",
+    });
 
     const topic = useFeynmanStore.getState().rooms[1]!.topic!;
     // 用户 + AI 两条消息
     expect(topic.messages.length).toBe(2);
     const aiMsg = topic.messages[1];
     expect(aiMsg.role).toBe("ai");
-    expect(aiMsg.level).toBe(2); // AI 消息带等级徽章
+    expect(aiMsg.level).toBeNull();
+    expect(aiMsg.action).toBe("socratic"); // 动作由诊断帧带下来
     expect(aiMsg.content).toBe("我复述一下你的讲解");
 
     expect(useFeynmanStore.getState().rooms[1]!.isStreaming).toBe(false);
     expect(useFeynmanStore.getState().rooms[1]!.streamingContent).toBe("");
-    // done 后调用 fetchTopic 同步预算
+    expect(useFeynmanStore.getState().rooms[1]!.streamingDiagnosis).toBeNull();
+    // done 后调用 fetchTopic 同步五维证据
     expect(api.get).toHaveBeenCalledWith("/api/feynman/topics/1");
 
     vi.unstubAllGlobals();
@@ -172,25 +191,27 @@ describe("TC-STORE-FEYN-005: sendMessage SSE 定级流式", () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response("boom", { status: 500 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await useFeynmanStore.getState().sendMessage(1, "测试");
+    await useFeynmanStore.getState().sendMessage(1, "测试", "1");
     expect(useFeynmanStore.getState().error).toBeTruthy();
     expect(useFeynmanStore.getState().rooms[1]!.isStreaming).toBe(false);
     vi.unstubAllGlobals();
   });
 
   it("流结束却没收到 done 帧：仍收尾（不永久卡流式态），半截回复留成消息", async () => {
-    // 连接被掐断/帧丢失：只有 level + 半截 response，没有 done
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(sseResponse([SSE_LEVEL + SSE_RESP1])));
+    // 连接被掐断/帧丢失：只有 diagnosis + 半截 response，没有 done
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(sseResponse([SSE_DIAG + SSE_RESP1])));
     vi.mocked(api.get).mockClear();
 
-    await useFeynmanStore.getState().sendMessage(1, "React Hooks 是管理状态用的。");
+    await useFeynmanStore.getState().sendMessage(1, "React Hooks 是管理状态用的。", "1");
 
     const room = useFeynmanStore.getState().rooms[1]!;
     expect(room.isStreaming).toBe(false); // 曾永久 true → 下一条消息再也发不出去
     expect(room.streamingContent).toBe("");
+    expect(room.streamingDiagnosis).toBeNull();
     const last = room.topic!.messages[room.topic!.messages.length - 1];
     expect(last.role).toBe("ai");
     expect(last.content).toBe("我复述一下"); // 半截内容不丢
+    expect(last.action).toBe("socratic");
     expect(api.get).not.toHaveBeenCalled(); // 没收到 done 就不该 fetchTopic
     vi.unstubAllGlobals();
   });
@@ -198,26 +219,25 @@ describe("TC-STORE-FEYN-005: sendMessage SSE 定级流式", () => {
   it("房间隔离：一个房间的流式不影响另一个房间", async () => {
     useFeynmanStore.setState({
       rooms: {
-        1: { topic: makeTopic({ id: 1 }), streamingContent: "", streamingLevel: null, streamingAction: "", isStreaming: false },
-        2: { topic: makeTopic({ id: 2, name: "TypeScript" }), streamingContent: "", streamingLevel: null, streamingAction: "", isStreaming: false },
+        1: { topic: makeTopic({ id: 1 }), streamingContent: "", streamingDiagnosis: null, isStreaming: false },
+        2: { topic: makeTopic({ id: 2, name: "TypeScript" }), streamingContent: "", streamingDiagnosis: null, isStreaming: false },
       },
     });
 
-    const chunks = [SSE_LEVEL + SSE_RESP1 + SSE_RESP2 + SSE_DONE];
+    const chunks = [SSE_DIAG + SSE_RESP1 + SSE_RESP2 + SSE_DONE];
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(sseResponse(chunks)));
     // done 后 fetchTopic 从后端拿完整历史（含 AI 消息）
     vi.mocked(api.get).mockResolvedValue(
       makeTopic({
         id: 1,
-        level: 2,
         messages: [
           { id: 1, role: "user", content: "React 讲解", level: null, action: "teaching", created_at: "" },
-          { id: 2, role: "ai", content: "我复述一下你的讲解", level: 2, action: "ask_example", created_at: "" },
+          { id: 2, role: "ai", content: "我复述一下你的讲解", level: null, action: "socratic", created_at: "" },
         ],
       })
     );
 
-    await useFeynmanStore.getState().sendMessage(1, "React 讲解");
+    await useFeynmanStore.getState().sendMessage(1, "React 讲解", "1");
 
     const s = useFeynmanStore.getState();
     expect(s.rooms[1]!.topic!.messages.length).toBe(2); // 房间1收到 AI 回复
@@ -230,7 +250,7 @@ describe("TC-STORE-FEYN-005: sendMessage SSE 定级流式", () => {
 
 describe("TC-STORE-FEYN-006: addProblem 手动添加问题", () => {
   beforeEach(() => {
-    useFeynmanStore.setState({ rooms: { 1: { topic: makeTopic(), streamingContent: "", streamingLevel: null, streamingAction: "", isStreaming: false } } });
+    useFeynmanStore.setState({ rooms: { 1: { topic: makeTopic(), streamingContent: "", streamingDiagnosis: null, isStreaming: false } } });
   });
 
   it("POST /api/feynman/topics/:id/problems 并 append 到该房间", async () => {
@@ -253,7 +273,7 @@ describe("TC-STORE-FEYN-007: setProblemStatus 标记解决 / 重开", () => {
       status: "open" as const, created_at: "", resolved_at: null,
     };
     useFeynmanStore.setState({
-      rooms: { 1: { topic: makeTopic({ problems: [p] }), streamingContent: "", streamingLevel: null, streamingAction: "", isStreaming: false } },
+      rooms: { 1: { topic: makeTopic({ problems: [p] }), streamingContent: "", streamingDiagnosis: null, isStreaming: false } },
     });
   });
 
@@ -278,5 +298,52 @@ describe("TC-STORE-FEYN-007: setProblemStatus 标记解决 / 重开", () => {
 
     await useFeynmanStore.getState().setProblemStatus(1, 7, "open");
     expect(useFeynmanStore.getState().rooms[1]!.topic!.problems[0].status).toBe("open");
+  });
+});
+
+describe("TC-STORE-FEYN-006: openRoom 开场问题流式", () => {
+  beforeEach(() => {
+    useFeynmanStore.setState({
+      rooms: { 1: { topic: makeTopic(), streamingContent: "", streamingDiagnosis: null, isStreaming: false } },
+      error: null,
+    });
+  });
+
+  it("seed 示例先入房间，delta 拼接上屏，done 带房间回应落库", async () => {
+    const seed = { id: 41, role: "user" as const, content: "大概是先检索再让模型总结？", level: null, action: "opening_hint", created_at: "" };
+    const opening = { id: 42, role: "ai" as const, content: "框架有了，继续往下讲就行。", level: null, action: "opening", created_at: "" };
+    const chunks = [
+      `data: {"type": "seed", "message": ${JSON.stringify(seed)}}\n\n`,
+      `data: {"type": "delta", "text": "框架有了，"}\n\n`,
+      `data: {"type": "delta", "text": "继续往下讲就行。"}\n\n`,
+      `data: {"type": "done", "message": ${JSON.stringify(opening)}}\n\n`,
+    ];
+    const fetchMock = vi.fn().mockResolvedValue(sseResponse(chunks));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await useFeynmanStore.getState().openRoom(1);
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/feynman/topics/1/opening", { method: "POST" });
+    const room = useFeynmanStore.getState().rooms[1]!;
+    expect(room.isStreaming).toBe(false);
+    expect(room.streamingContent).toBe("");
+    expect(room.topic!.messages.map((m) => m.action)).toEqual(["opening_hint", "opening"]);
+    expect(room.topic!.messages[0].role).toBe("user");
+  });
+
+  it("已有开场消息时不再请求 AI", async () => {
+    useFeynmanStore.setState({
+      rooms: {
+        1: {
+          topic: makeTopic({ messages: [{ id: 7, role: "ai", content: "开场", level: null, action: "opening", created_at: "" }] }),
+          streamingContent: "", streamingDiagnosis: null, isStreaming: false,
+        },
+      },
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await useFeynmanStore.getState().openRoom(1);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

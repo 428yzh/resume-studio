@@ -18,9 +18,32 @@ describe("TC-HL-001: applyHighlights 基础匹配", () => {
     ]);
   });
 
-  it("同一段文本多处出现时全部高亮", () => {
+  it("老数据（无锚点）同一个词只高亮第一处，不再全文重复点亮", () => {
     const segs = applyHighlights("A 组件 A 和 A", [hl("A")]);
-    expect(segs.filter((s) => s.type === "hl")).toHaveLength(3);
+    expect(segs.filter((s) => s.type === "hl")).toHaveLength(1);
+  });
+
+  it("带锚点的高亮只点亮锚点那一处", () => {
+    const segs = applyHighlights("A 组件 A 和 A", [{ ...hl("A", "a2"), start: 5 }]);
+    expect(segs).toEqual([
+      { type: "text", text: "A 组件 " },
+      { type: "hl", id: "a2", text: "A" },
+      { type: "text", text: " 和 A" },
+    ]);
+  });
+
+  it("锚点对不上（内容变了）时退回第一处", () => {
+    const segs = applyHighlights("A 组件 A", [{ ...hl("A"), start: 99 }]);
+    expect(segs[0]).toEqual({ type: "hl", id: "A", text: "A" });
+  });
+
+  it("同一个词的两处高亮各标各的", () => {
+    const segs = applyHighlights("A 组件 A 和 A", [
+      { ...hl("A", "first"), start: 0 },
+      { ...hl("A", "third"), start: 9 },
+    ]);
+    const ids = segs.filter((s) => s.type === "hl").map((s) => (s as { id: string }).id);
+    expect(ids).toEqual(["first", "third"]);
   });
 });
 

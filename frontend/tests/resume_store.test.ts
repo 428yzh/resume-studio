@@ -58,3 +58,35 @@ describe("TC-STORE-RESUME-003: ResumeStore switch template", () => {
     expect(useResumeStore.getState().currentResume?.template_id).toBe(2);
   });
 });
+
+describe("TC-STORE-RESUME-004: 岗位版本列表与创建", () => {
+  const base = { id: 1, title: "基础", template_id: 1, sections: {} as Resume["sections"], target_company: "", target_position: "", variant_count: 0, created_at: "", updated_at: "" };
+  const variant = { ...base, id: 2, title: "基础 - 后端", parent_resume_id: 1, target_position: "后端", variant_count: 0 };
+
+  beforeEach(() => {
+    useResumeStore.setState({ resumes: [base], variants: [], currentResume: null, error: null });
+  });
+
+  it("fetchVariants 按 parent_id 拉取", async () => {
+    vi.mocked(api.get).mockResolvedValue([variant]);
+    await useResumeStore.getState().fetchVariants(1);
+    expect(api.get).toHaveBeenCalledWith("/api/resumes?parent_id=1");
+    expect(useResumeStore.getState().variants.map((v) => v.id)).toEqual([2]);
+  });
+
+  it("createVariant 追加到列表并给基础版本 variant_count +1", async () => {
+    vi.mocked(api.post).mockResolvedValue(variant);
+    const created = await useResumeStore.getState().createVariant(1, { target_position: "后端" });
+    expect(api.post).toHaveBeenCalledWith("/api/resumes/1/variants", { target_position: "后端" });
+    expect(created.id).toBe(2);
+    expect(useResumeStore.getState().variants).toHaveLength(1);
+    expect(useResumeStore.getState().resumes[0].variant_count).toBe(1);
+  });
+
+  it("deleteResume 同时移除 variants 里的条目", async () => {
+    useResumeStore.setState({ variants: [variant] });
+    vi.mocked(api.del).mockResolvedValue(undefined);
+    await useResumeStore.getState().deleteResume(2);
+    expect(useResumeStore.getState().variants).toEqual([]);
+  });
+});

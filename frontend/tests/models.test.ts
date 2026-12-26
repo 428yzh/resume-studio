@@ -1,8 +1,9 @@
 import { describe, it, expect } from "vitest";
 import type { Resume } from "../core/models/resume";
 import type { ResumeTemplate } from "../core/models/template";
-import { findNodes, unitKeyOf, type Skill, type GraphNode } from "../core/models/skill";
+import { findNodes, unitKeyOf, normalizeSkillName, skillSimilarityKey, findSimilarSkill, skillNames, type Skill, type GraphNode } from "../core/models/skill";
 import type { JDAnalysis } from "../core/models/jd";
+import { CHIP_LIMIT, visibleChips } from "../core/models/truth";
 
 describe("TC-MODEL-001: Resume interface", () => {
   it("should have correct structure", () => {
@@ -110,5 +111,63 @@ describe("TC-MODEL-005: findNodes 从图谱里取单元分到的那块", () => {
 
   it("找不到是空数组，不是 undefined", () => {
     expect(findNodes(graph, ["9.9"])).toEqual([]);
+  });
+});
+
+describe("TC-MODEL-007: 技能名查重与疑似重复（#45）", () => {
+  it("归一化：去首尾空白 + 折叠中间空白 + 忽略大小写（与后端 normalize_skill_name 一致）", () => {
+    expect(normalizeSkillName("  React   Native ")).toBe("react native");
+    expect(normalizeSkillName("REACT")).toBe(normalizeSkillName("react"));
+  });
+
+  it("相似键：忽略分隔符与 js 后缀（node.js / Node JS / Nodejs 同键）", () => {
+    expect(skillSimilarityKey("Node.js")).toBe(skillSimilarityKey("Node JS"));
+    expect(skillSimilarityKey("Node.js")).toBe(skillSimilarityKey("Nodejs"));
+    expect(skillSimilarityKey("React")).not.toBe(skillSimilarityKey("React Native"));
+  });
+
+  it("短名不剥 js（js 本身 → js，不被截成空串）", () => {
+    expect(skillSimilarityKey("JS")).toBe("js");
+  });
+
+  it("命中相似返回已有名字；完全同名只算已导入、不算「疑似重复」", () => {
+    expect(findSimilarSkill("Node.js", ["nodejs", "React"])).toBe("nodejs");
+    expect(findSimilarSkill("react", ["React"])).toBeNull();
+    expect(findSimilarSkill("Vue", ["React"])).toBeNull();
+    expect(findSimilarSkill("  ", ["React"])).toBeNull();
+  });
+});
+
+describe("TC-MODEL-008: 筛选条收起 + 技能名选项（truth.ts / skill.ts）", () => {
+  const chips = Array.from({ length: 20 }, (_, i) => `技术${i}`);
+
+  it("收起时只取前 limit 个", () => {
+    expect(visibleChips(chips, "", 12)).toEqual(chips.slice(0, 12));
+    expect(visibleChips(chips.slice(0, 5), "", 12)).toHaveLength(5);
+  });
+
+  it("选中的技术在前 limit 之外时补到末尾，不被收起", () => {
+    const visible = visibleChips(chips, "技术18", 12);
+    expect(visible).toHaveLength(13);
+    expect(visible[12]).toBe("技术18");
+  });
+
+  it("选中的技术本来就在前 limit 内时不重复追加；已不存在的技术不补", () => {
+    expect(visibleChips(chips, "技术3", 12)).toHaveLength(12);
+    expect(visibleChips(chips, "已删除的技术", 12)).toHaveLength(12);
+  });
+
+  it("CHIP_LIMIT 是唯一的收起阈值", () => {
+    expect(CHIP_LIMIT).toBe(12);
+    expect(visibleChips(chips, "").length).toBe(CHIP_LIMIT);
+  });
+
+  it("skillNames：技术选项 = 技能库里的技能名，去重去空、保持首次出现顺序", () => {
+    const mk = (name: string) => ({ name } as Skill);
+    expect(skillNames([mk("React"), mk("DeepSeek Harness"), mk("React"), mk("  ")])).toEqual([
+      "React",
+      "DeepSeek Harness",
+    ]);
+    expect(skillNames([])).toEqual([]);
   });
 });

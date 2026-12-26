@@ -6,7 +6,7 @@ test.describe("First-visit onboarding tour", () => {
   test("shows once, then never again", async ({ page, authUser }) => {
     await page.goto("/resumes", { waitUntil: "networkidle" });
 
-    await expect(page.locator(".driver-popover-title")).toHaveText("欢迎使用 Resume Pro", { timeout: 10000 });
+    await expect(page.locator(".driver-popover-title")).toHaveText("欢迎使用职树", { timeout: 10000 });
 
     // 跳过 = 也算看过（driver.js 的 onDestroyed 只在关闭时触发一次）
     await page.locator(".driver-popover-close-btn").click();

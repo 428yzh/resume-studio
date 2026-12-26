@@ -35,7 +35,7 @@ describe("getOrderedSections", () => {
   it("should return sections in template order", () => {
     const resume = {
       sections: {
-        skills: [{ id: "1", name: "React", level: "advanced" as const }],
+        skills: { items: [{ id: "1", name: "React", level: "advanced" as const }], description: "" },
         header: { name: "Name", email: "", phone: "", location: "", title: "" },
         summary: { content: "Dev" },
       },
@@ -54,7 +54,7 @@ describe("getOrderedSections", () => {
   it("respects the saved custom order (__order)", () => {
     const resume = {
       sections: {
-        skills: [{ id: "1", name: "React", level: "advanced" as const }],
+        skills: { items: [{ id: "1", name: "React", level: "advanced" as const }], description: "" },
         header: { name: "Name", email: "", phone: "", location: "", title: "" },
         __order: ["skills", "header"],
       },

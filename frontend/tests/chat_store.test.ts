@@ -1,7 +1,7 @@
 /**
- * TC-STORE-CHAT：问一问（每单元一个会话）
+ * TC-STORE-CHAT：学习答疑（每单元一个会话；2026-11-13 起纯问答、不自动开场）
  *
- * 会话只在内存里（结论 3）；open 开场 / ask 续聊 / retry 替换失败的那一轮（结论 19）。
+ * open 只置 opened（不发请求）；ask 续聊；retry 替换失败的那一轮。
  * SSE 事件形状 {content, done}，失败在收尾事件或 HTTP 状态上体现。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -20,49 +20,41 @@ function sseResponse(chunks: string[]): Response {
 }
 
 const evt = (o: object) => `data: ${JSON.stringify(o)}\n\n`;
-const OPEN_AI = evt({ content: "你写的是消息驱动", done: false });
 const DONE = evt({ content: "", done: true });
 
 function roomOf(skillId: number, unitKey: string) {
   return useChatStore.getState().rooms[chatRoomKey(skillId, unitKey)];
 }
 
-describe("TC-STORE-CHAT 问一问 store", () => {
+describe("TC-STORE-CHAT 学习答疑 store", () => {
   beforeEach(() => {
     useChatStore.setState({ rooms: {} });
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it("TC-STORE-CHAT-001: open 以 messages: [] 开场，流式收字落成 AI 消息（含半包分片）", async () => {
-    // 故意把一条事件拆成两半发，验证缓冲区拼接
-    const fetchMock = vi.fn().mockResolvedValue(sseResponse([OPEN_AI.slice(0, 12), OPEN_AI.slice(12), DONE]));
+  it("TC-STORE-CHAT-001: open 只置 opened，不发请求（不自动开场）", async () => {
+    const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
 
     await useChatStore.getState().open(1, "4");
 
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("/api/skills/1/notes/chat");
-    expect(JSON.parse(init.body)).toEqual({ unit_key: "4", messages: [] });
-
+    expect(fetchMock).not.toHaveBeenCalled();
     const room = roomOf(1, "4")!;
     expect(room.opened).toBe(true);
-    expect(room.streaming).toBe(false);
-    expect(room.error).toBeNull();
-    expect(room.messages).toEqual([{ role: "ai", content: "你写的是消息驱动" }]);
+    expect(room.messages).toEqual([]);
   });
 
-  it("TC-STORE-CHAT-002: 开过的会话再点开零请求（结论 16）", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(sseResponse([OPEN_AI, DONE]));
+  it("TC-STORE-CHAT-002: 开过的会话再点开也不发请求", async () => {
+    const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
 
     await useChatStore.getState().open(1, "4");
-    fetchMock.mockClear();
     await useChatStore.getState().open(1, "4");
 
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("TC-STORE-CHAT-003: 会话按单元隔离（结论 4）", async () => {
+  it("TC-STORE-CHAT-003: 会话按单元隔离", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(sseResponse([evt({ content: "四号的", done: false }), DONE]))
       .mockResolvedValueOnce(sseResponse([evt({ content: "五号的", done: false }), DONE]));
@@ -70,33 +62,33 @@ describe("TC-STORE-CHAT 问一问 store", () => {
 
     await useChatStore.getState().open(1, "4");
     await useChatStore.getState().open(1, "5");
+    await useChatStore.getState().ask(1, "4", "问四");
+    await useChatStore.getState().ask(1, "5", "问五");
 
-    expect(roomOf(1, "4")!.messages[0].content).toBe("四号的");
-    expect(roomOf(1, "5")!.messages[0].content).toBe("五号的");
+    expect(roomOf(1, "4")!.messages.map((m) => m.content)).toEqual(["问四", "四号的"]);
+    expect(roomOf(1, "5")!.messages.map((m) => m.content)).toEqual(["问五", "五号的"]);
   });
 
-  it("TC-STORE-CHAT-004: 开场失败 → error 用 FastAPI detail、opened 保持 false；重试后开场成功", async () => {
+  it("TC-STORE-CHAT-004: 提问失败 → error 用 FastAPI detail、空气泡撤掉；重试后成功", async () => {
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ detail: "这块还没有笔记" }), { status: 400 }))
-      .mockResolvedValueOnce(sseResponse([OPEN_AI, DONE]));
+      .mockResolvedValueOnce(new Response(JSON.stringify({ detail: "AI 服务未配置" }), { status: 400 }))
+      .mockResolvedValueOnce(sseResponse([evt({ content: "这是答案", done: false }), DONE]));
     vi.stubGlobal("fetch", fetchMock);
 
     await useChatStore.getState().open(1, "4");
+    await useChatStore.getState().ask(1, "4", "什么是消息循环");
     let room = roomOf(1, "4")!;
-    expect(room.error).toBe("这块还没有笔记");
-    expect(room.opened).toBe(false);
-    expect(room.messages).toEqual([]); // 空气泡被撤掉，不留空消息
+    expect(room.error).toBe("AI 服务未配置");
+    expect(room.messages.map((m) => m.content)).toEqual(["什么是消息循环"]); // 空气泡被撤掉
 
     await useChatStore.getState().retry(1, "4");
     room = roomOf(1, "4")!;
     expect(room.error).toBeNull();
-    expect(room.opened).toBe(true);
-    expect(room.messages).toEqual([{ role: "ai", content: "你写的是消息驱动" }]);
+    expect(room.messages.map((m) => m.content)).toEqual(["什么是消息循环", "这是答案"]);
   });
 
-  it("TC-STORE-CHAT-005: 中途断流保留半截文字；重试替换半截而不是重复追加（结论 19）", async () => {
+  it("TC-STORE-CHAT-005: 中途断流保留半截文字；重试替换半截而不是重复追加", async () => {
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(sseResponse([OPEN_AI, DONE]))
       .mockResolvedValueOnce(sseResponse([
         evt({ content: "半截", done: false }),
         evt({ content: "", done: true, error: "AI 回复失败: boom" }),
@@ -107,34 +99,35 @@ describe("TC-STORE-CHAT 问一问 store", () => {
     await useChatStore.getState().open(1, "4");
     await useChatStore.getState().ask(1, "4", "问题A");
     let room = roomOf(1, "4")!;
-    expect(room.messages.map((m) => m.content)).toEqual(["你写的是消息驱动", "问题A", "半截"]);
+    expect(room.messages.map((m) => m.content)).toEqual(["问题A", "半截"]);
     expect(room.error).toContain("boom");
 
     await useChatStore.getState().retry(1, "4");
     room = roomOf(1, "4")!;
     // 重发的历史里没有那半截
-    expect(JSON.parse(fetchMock.mock.calls[2][1].body).messages).toEqual([
-      { role: "ai", content: "你写的是消息驱动" },
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body).messages).toEqual([
       { role: "user", content: "问题A" },
     ]);
-    expect(room.messages.map((m) => m.content)).toEqual(["你写的是消息驱动", "问题A", "完整回复"]);
+    expect(room.messages.map((m) => m.content)).toEqual(["问题A", "完整回复"]);
     expect(room.error).toBeNull();
   });
 
-  it("TC-STORE-CHAT-006: ask 把完整历史交给服务端（服务端无状态，结论 10）", async () => {
+  it("TC-STORE-CHAT-006: ask 把完整历史交给服务端（服务端无状态）", async () => {
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(sseResponse([OPEN_AI, DONE]))
-      .mockResolvedValueOnce(sseResponse([evt({ content: "嗯", done: false }), DONE]));
+      .mockResolvedValueOnce(sseResponse([evt({ content: "嗯", done: false }), DONE]))
+      .mockResolvedValueOnce(sseResponse([evt({ content: "再答", done: false }), DONE]));
     vi.stubGlobal("fetch", fetchMock);
 
     await useChatStore.getState().open(1, "4");
     await useChatStore.getState().ask(1, "4", "问题A");
+    await useChatStore.getState().ask(1, "4", "问题B");
 
     expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
       unit_key: "4",
       messages: [
-        { role: "ai", content: "你写的是消息驱动" },
         { role: "user", content: "问题A" },
+        { role: "ai", content: "嗯" },
+        { role: "user", content: "问题B" },
       ],
     });
   });

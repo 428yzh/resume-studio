@@ -68,6 +68,22 @@ describe("TC-DOCX: 导出 Word 的中间块（resumeToDocBlocks）", () => {
     ]);
   });
 
+  it("描述支持 Markdown：列表进 bullet / ordered，**加粗**进 runs", () => {
+    const blocks = resumeToDocBlocks([
+      {
+        key: "experience",
+        title: "工作经历",
+        data: [{ id: "1", company: "某公司", position: "", start_date: "", end_date: "", current: false, description: "- 主导 **React** 重构\n1. 上线" }],
+      },
+    ]);
+    expect(blocks).toContainEqual({
+      kind: "bullet",
+      text: "主导 React 重构",
+      runs: [{ text: "主导 " }, { text: "React", bold: true }, { text: " 重构" }],
+    });
+    expect(blocks).toContainEqual({ kind: "ordered", text: "上线", order: 1 });
+  });
+
   it("空数据 / 坏数据 / 未知区块：不出块也不炸（未填区块不占小标题）", () => {
     expect(resumeToDocBlocks([])).toEqual([]);
     expect(resumeToDocBlocks([{ key: "summary", title: "个人摘要", data: undefined }])).toEqual([]);
