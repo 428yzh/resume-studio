@@ -19,7 +19,8 @@ from app.auth import (
     _DUMMY_HASH,
 )
 from app.database.connection import get_db
-from app.models.user import AuthSession, AuthToken, User
+from app.models.user import AuthSession, AuthToken, CdkCode, CdkRedemption, User
+from app.services import quota
 from app.services.email_service import (
     email_configured, send_password_reset_email, send_verification_email,
 )
@@ -65,9 +66,17 @@ class UserOut(BaseModel):
 
     id: int
     email: str
+    # trial = 体验版（有额度）；vip = 兑换码解锁全部功能。站主账号也按 vip 展示
+    plan: str = "trial"
     # 模型上的 property（email_verified_at is not None），不落库
     email_verified: bool = False
+    # 站主（OWNER_USER_ID）：前端据此显示管理后台入口
+    is_owner: bool = False
     created_at: datetime | None = None
+
+
+class RedeemIn(BaseModel):
+    code: str = Field(min_length=4, max_length=64)
 
 
 class TokenIn(BaseModel):
@@ -157,6 +166,7 @@ async def register(
     user = User(
         email=data.email,
         password_hash=await asyncio.to_thread(hash_password, data.password),
+        plan="vip" if is_first else "trial",
     )
     db.add(user)
     try:
@@ -221,6 +231,46 @@ async def logout(request: Request, db: AsyncSession = Depends(get_db)):
 
 @router.get("/me", response_model=UserOut)
 async def me(user: User = Depends(get_current_user)):
+    return user
+
+
+@router.get("/quota")
+async def my_quota(
+    db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+):
+    return await quota.summary(db, user)
+
+
+@router.post("/redeem", response_model=UserOut)
+async def redeem(
+    data: RedeemIn,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """CDK 兑换码解锁 VIP。一个码每个账号只能兑一次，用完 / 过期都报同一句。"""
+    code = data.code.strip().upper()
+    row = (await db.execute(select(CdkCode).where(CdkCode.code == code))).scalar_one_or_none()
+    if (
+        not row
+        or row.used_count >= row.max_uses
+        or (row.expires_at and row.expires_at < utcnow())
+    ):
+        raise HTTPException(status_code=400, detail="兑换码无效或已用完")
+    if user.plan == "vip":
+        raise HTTPException(status_code=400, detail="当前已经是 VIP，无需重复兑换")
+    used = (await db.execute(
+        select(CdkRedemption).where(
+            CdkRedemption.code_id == row.id, CdkRedemption.user_id == user.id,
+        )
+    )).scalar_one_or_none()
+    if used:
+        raise HTTPException(status_code=400, detail="你已经兑换过这个兑换码")
+
+    row.used_count += 1
+    user.plan = "vip"
+    db.add(CdkRedemption(code_id=row.id, user_id=user.id))
+    await db.commit()
+    await db.refresh(user)
     return user
 
 

@@ -1,7 +1,5 @@
-from datetime import date, timedelta
-
 from fastapi import APIRouter, Depends
-from sqlalchemy import delete, func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
@@ -12,10 +10,10 @@ from app.models.skill import Skill
 from app.models.user import User
 from app.schemas.job import JobRefreshResponse, JobResponse
 from app.services.job_service import (
-    SEARCH_WINDOW_DAYS,
+    MSG_EMPTY,
+    MSG_OK,
     JobSearchError,
     build_search_profile,
-    describe_refresh,
     search_jobs,
 )
 
@@ -28,27 +26,18 @@ async def _list(db: AsyncSession, user_id: int) -> list[Job]:
     )).scalars().all()
 
 
-async def _prune_expired(db: AsyncSession, user_id: int) -> None:
-    """清掉该用户缓存里已超在招窗口的岗位（日期未知的用缓存时间当代理）"""
-    cutoff = (date.today() - timedelta(days=SEARCH_WINDOW_DAYS)).isoformat()
-    await db.execute(
-        delete(Job).where(
-            Job.user_id == user_id,
-            func.coalesce(Job.posted_at, func.date(Job.created_at)) < cutoff,
-        )
-    )
-    await db.commit()
-
-
 async def _refresh(db: AsyncSession, user_id: int) -> dict:
-    """简历画像 → 联网搜索 → 代码层校验/过滤 → 替换缓存。
+    """简历画像 → 联网搜索 → 替换缓存。
 
-    失败（JobSearchError）走信封且**保留旧数据**（顺手 prune 超窗行）；
+    失败（JobSearchError）走信封且**保留旧数据**；
     成功（ok/empty）一律替换缓存 —— empty 就是替换成空，不用旧数据冒充新结果。
     画像与缓存都按用户隔离：只读本人的简历/技能，只删本人的岗位。
     """
+    # 画像只读基础版本：岗位版本是同一份经历的多个快照，重复计入会放大某些技能
     resumes = (await db.execute(
-        select(Resume).where(Resume.user_id == user_id)
+        select(Resume).where(
+            Resume.user_id == user_id, Resume.parent_resume_id.is_(None),
+        )
     )).scalars().all()
     skill_names = (await db.execute(
         select(Skill.name).where(Skill.user_id == user_id)
@@ -56,9 +45,8 @@ async def _refresh(db: AsyncSession, user_id: int) -> dict:
     profile = build_search_profile(list(resumes), list(skill_names))
 
     try:
-        jobs, stats = await search_jobs(profile)
+        jobs = await search_jobs(profile)
     except JobSearchError as e:
-        await _prune_expired(db, user_id)
         return {"status": "error", "message": str(e), "jobs": await _list(db, user_id)}
 
     for old in await _list(db, user_id):
@@ -68,7 +56,7 @@ async def _refresh(db: AsyncSession, user_id: int) -> dict:
     await db.commit()
     return {
         "status": "ok" if jobs else "empty",
-        "message": describe_refresh(stats),
+        "message": MSG_OK if jobs else MSG_EMPTY,
         "jobs": await _list(db, user_id),
     }
 

@@ -25,6 +25,13 @@ class ResumeUpdate(BaseModel):
     target_position: Optional[str] = None
 
 
+class ResumeVariantCreate(BaseModel):
+    jd_analysis_id: Optional[int] = None
+    title: str = ""
+    target_company: str = ""
+    target_position: str = ""
+
+
 class ResumeResponse(BaseModel):
     id: int
     title: str
@@ -32,6 +39,9 @@ class ResumeResponse(BaseModel):
     sections: dict
     target_company: str
     target_position: str
+    parent_resume_id: Optional[int] = None
+    jd_analysis_id: Optional[int] = None
+    variant_count: int = 0
     created_at: datetime
     updated_at: datetime
 

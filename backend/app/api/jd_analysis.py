@@ -1,7 +1,7 @@
 import json
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
-from sqlalchemy import select, desc
+from sqlalchemy import select, desc, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user, owned_or_404
@@ -13,6 +13,7 @@ from app.schemas.jd_analysis import (
     JDAnalyzeRequest, JDAnalyzeFromBossRequest, JDSummaryResponse,
     JDAnalysisResponse, JDAnalysisListItem, JDAnalysisUpdate,
 )
+from app.services import quota
 from app.services.ai_service import analyze_jd, extract_text_from_image
 from app.services.match_service import compute_gaps
 
@@ -44,6 +45,7 @@ async def analyze_jd_endpoint(
 ):
     if data.resume_id is not None:
         await owned_or_404(db, Resume, data.resume_id, user.id, "简历不存在")
+    await quota.enforce(db, user, "jd")
     analysis = await analyze_jd(data.jd_text)
 
     record = JDAnalysis(
@@ -90,6 +92,7 @@ async def analyze_jd_image(
         raise HTTPException(status_code=400, detail="请上传至少一张图片")
     if resume_id is not None:
         await owned_or_404(db, Resume, resume_id, user.id, "简历不存在")
+    await quota.enforce(db, user, "jd")
 
     texts: list[str] = []
     for f in file:
@@ -140,8 +143,13 @@ async def delete_analysis(
     analysis_id: int, db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """删除 JD 分析记录"""
+    """删除 JD 分析记录（岗位版本保留，只断开 JD 关联）"""
     record = await owned_or_404(db, JDAnalysis, analysis_id, user.id, "分析记录不存在")
+    await db.execute(
+        update(Resume).where(
+            Resume.jd_analysis_id == record.id, Resume.user_id == user.id,
+        ).values(jd_analysis_id=None)
+    )
     await db.delete(record)
     await db.commit()
     return {"ok": True}
@@ -196,6 +204,7 @@ async def analyze_from_boss(
     if existing:
         return _record_to_response(existing)
 
+    await quota.enforce(db, user, "jd")
     # AI 分析
     analysis = await analyze_jd(data.jd_text)
 

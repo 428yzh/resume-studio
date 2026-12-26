@@ -10,7 +10,6 @@ from app.auth import get_current_user, owned_or_404
 from app.database.connection import get_db
 from app.models.quiz import Question, QuizSession, QuizAnswer
 from app.models.skill import Skill
-from app.models.jd_analysis import JDAnalysis
 from app.models.user import User
 from app.schemas.quiz import (
     QuestionResponse, GenerateQuestionsRequest,
@@ -45,7 +44,6 @@ def _question_to_dict(q: Question) -> dict:
         "correct_answer": q.correct_answer,
         "skill_ids": json.loads(q.skill_ids) if isinstance(q.skill_ids, str) else q.skill_ids,
         "node_id": q.node_id or "",
-        "jd_analysis_id": q.jd_analysis_id,
         "created_at": q.created_at,
     }
 
@@ -75,30 +73,6 @@ def _skill_context(s) -> str:
     """
     notes = (s.notes or "").strip()
     return f"{s.name}（{notes}）" if notes else s.name
-
-
-def _jd_context(jd: JDAnalysis) -> str:
-    """出题的 JD 语境：岗位 + 技术栈 + JD 原文（截断）。
-
-    出题时传个 jd_analysis_id 数字给 AI 等于没传 —— 它看不到内容。
-    跟 `_skill_context` 一个思路：拼成一段可读文本进 prompt。
-    """
-    head = " · ".join(p for p in (jd.company, jd.position) if p) or jd.title or f"JD #{jd.id}"
-    try:
-        stack = json.loads(jd.tech_stack) if isinstance(jd.tech_stack, str) else (jd.tech_stack or [])
-    except Exception:
-        stack = []
-    items = []
-    for it in stack:
-        if isinstance(it, dict) and it.get("name"):
-            lvl = it.get("required_level") or ""
-            items.append(f"{it['name']}（{lvl}）" if lvl else it["name"])
-    text = f"目标岗位：{head}"
-    if items:
-        text += "\nJD 技术栈：" + "、".join(items)
-    if jd.jd_text:
-        text += "\nJD 原文（截断）：" + jd.jd_text[:1200]
-    return text
 
 
 def _answer_to_dict(a: QuizAnswer) -> dict:
@@ -152,19 +126,10 @@ async def generate_questions(
         if not skill_names:
             skill_names = [f"skill_{sid}" for sid in skill_ids]
 
-    # JD 语境：查出来拼成文本再进 prompt（只传 ID 等于没传，AI 看不到内容）
-    jd_context = ""
-    jd_id = None
-    if data.jd_analysis_id:
-        jd = await owned_or_404(db, JDAnalysis, data.jd_analysis_id, user.id, "JD 分析不存在")
-        jd_context = _jd_context(jd)
-        jd_id = jd.id
-
     # Call AI to generate questions
     questions_data = await generate_quiz_questions(
         mode=data.mode,
         skill_names=skill_names,
-        jd_context=jd_context,
         counts=counts,
         block_context=_render_graph_for_prompt(block) if block else "",
     )
@@ -185,7 +150,6 @@ async def generate_questions(
             correct_answer=qd.get("correct_answer", ""),
             skill_ids=json.dumps(skill_ids, ensure_ascii=False),
             node_id=node_id,
-            jd_analysis_id=jd_id,
         )
         db.add(question)
         created.append(question)
@@ -201,14 +165,11 @@ async def generate_questions(
 @router.get("/questions", response_model=list[QuestionResponse])
 async def list_questions(
     skill_id: int | None = None,
-    jd_analysis_id: int | None = None,
     qtype: str | None = None,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     query = select(Question).where(Question.user_id == user.id).order_by(Question.created_at.desc())
-    if jd_analysis_id:
-        query = query.where(Question.jd_analysis_id == jd_analysis_id)
     if qtype:
         query = query.where(Question.type == qtype)
     result = await db.execute(query)

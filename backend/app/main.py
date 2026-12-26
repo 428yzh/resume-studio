@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from app.auth import get_current_user
 from app.config import settings
 from app.database.connection import init_db
+from app.services import audit
 from app.seed import seed_templates, migrate_template_section_keys
 from app.api.auth import router as auth_router
 from app.api.health import router as health_router
@@ -19,7 +20,10 @@ from app.api.skills import router as skill_router
 from app.api.ai import router as ai_router
 from app.api.jobs import router as jobs_router
 from app.api.quiz import router as quiz_router
+from app.api.truth import router as truth_router
 from app.api.feynman import router as feynman_router
+from app.api.admin import router as admin_router
+from app.api.study import router as study_router
 
 # app.* 下的 logger.info（如 AI 评审打点 `[评审临时]`）默认没有 handler，INFO 会被静默丢弃。
 # 这里给 app logger 挂上 stderr handler，让打点日志打到 uvicorn 终端。
@@ -34,6 +38,10 @@ async def lifespan(app: FastAPI):
     await init_db()
     await seed_templates()  # 空库补齐 3 套模板（幂等）；Docker 全新卷首次启动就靠它
     await migrate_template_section_keys()  # 老库模板的旧 section key（幂等）
+    audit.cleanup_old_logs()  # 审计日志按保留天数清理轮转文件
+
+    # 面试题不做启动补跑：批量导入只自动跑前 5 个，其余由用户在题库分类里点「未加载」触发
+
     yield
 
 
@@ -71,7 +79,8 @@ app.include_router(auth_router)
 # 其余业务路由统一要求登录；需要归属对象的 handler 再单独 Depends(get_current_user)
 for _router in (
     resume_router, template_router, jd_router, skill_router, ai_router,
-    jobs_router, quiz_router, feynman_router,
+    jobs_router, quiz_router, truth_router, feynman_router, admin_router,
+    study_router,
 ):
     app.include_router(_router, dependencies=[Depends(get_current_user)])
 

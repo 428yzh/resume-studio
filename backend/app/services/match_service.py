@@ -14,9 +14,11 @@ def compute_gaps(sections: dict, tech_stack: list[dict]) -> dict:
     Returns:
         {match_percentage, match_count, total_required, matched_skills, missing_skills, suggestions}
     """
-    # 提取简历技能名
+    # 提取简历技能名（skills 可能是数组，或 {items, description}）
+    raw_skills = sections.get("skills")
+    skill_items = raw_skills.get("items") if isinstance(raw_skills, dict) else raw_skills
     resume_skills = set()
-    for s in sections.get("skills", []):
+    for s in skill_items or []:
         if isinstance(s, dict) and s.get("name"):
             resume_skills.add(s["name"].lower().strip())
 
@@ -40,7 +42,7 @@ def compute_gaps(sections: dict, tech_stack: list[dict]) -> dict:
         if in_skill_list or in_experience:
             level = "mentioned in experience"
             if in_skill_list:
-                for s in sections.get("skills", []):
+                for s in skill_items or []:
                     if isinstance(s, dict) and s.get("name", "").lower().strip() == name:
                         level = s.get("level", "unknown")
                         break

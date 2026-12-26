@@ -42,19 +42,37 @@ class GraphLowest(BaseModel):
     id: str
     title: str
     score: int
+    source: Optional[str] = None
+
+
+class NextUnit(BaseModel):
+    """当前该学哪个单元（技能库首页的「继续学习」入口）"""
+    step: int
+    title: str
 
 
 class GraphSummary(BaseModel):
     """卡片正面三件套（设计 4.1）：覆盖率 × 状态 × 单元数。列表接口现算，不落库。
 
-    covered 只数**直接证据**（own>0）：父节点的分是子节点算出来的，
-    不证明父节点被测过。score 为 None = 一块都没测过（不是 0 分）。
+    2026-11-12 起分母按**已自测**算（没自测的不算掌握也不算没掌握）：
+      total   = 已自测的子点数（0 = 还没自测）
+      total_all = 图谱里全部子点数（页头「共 N 个知识点」用）
+      tested  = 其中**费曼已验证**的（只认客观覆盖证据）
+      mastered = 其中**已掌握**的（费曼覆盖 或 自评「能讲清」）
     """
     score: Optional[int] = None
+    # 分数来源：现在只剩 feynman（掌握度）；mixed 是历史多来源混合的老数据
+    source: Optional[str] = None
+    evidence_count: int = 0
     tested: int = 0
+    mastered: int = 0
     total: int = 0
+    total_all: int = 0
     depth: int = 0
     units: int = 0
+    next_unit: Optional[NextUnit] = None
+    # 已学完（子点都接触过 / 勾过完成）的单元 step
+    done_units: list[int] = []
     lowest: Optional[GraphLowest] = None
 
 
@@ -67,9 +85,14 @@ class SkillResponse(BaseModel):
     notes: str
     learned_at: Optional[datetime] = None
     created_at: datetime
+    updated_at: Optional[datetime] = None
     # 是否已生成知识图谱。只给布尔不给树：列表页要的是「生成过没有」，
     # 整棵树等展开时再单独 GET /graph
     has_graph: bool = False
+    # 是否已进入学习（有学习计划 / 勾过完成单元）；没生成图谱也可能为 true
+    has_plan: bool = False
+    # 面试题是否已后台加载过；false = 卡片上显示「加载面试题」
+    questions_synced: bool = False
     # 卡片正面的图谱摘要；没图谱 → None（展开工作台时仍走 GET /graph 拿整棵树）
     graph_summary: Optional[GraphSummary] = None
 
@@ -138,6 +161,23 @@ class NoteChatRequest(BaseModel):
     """messages: [] = 开场（打开会话时先让 AI 读一遍这块笔记）"""
     unit_key: str
     messages: list[NoteChatMessage] = []
+    # 划词便签：选中的原文（回答聚焦这一段，不扩散）
+    focus_text: str = ""
+    # 父便签链（每条 "问：… / 答：…"），让子便签的回答接得上一路问下来
+    ancestors: list[str] = []
+
+
+class NoteTopicRequest(BaseModel):
+    """把一条提问收敛成 ≤12 字主题，做右侧书签标签"""
+    question: str
+    # 划词便签：选中的原文，和问题一起决定主题（自由提问为空）
+    focus_text: str = ""
+
+
+class SkillAnnotationsUpsert(BaseModel):
+    """一个单元整棵便签树，前端原样存、原样取（不做字段级校验）"""
+    unit_key: str
+    items: list[dict] = []
 
 
 class InterviewQuestionResponse(BaseModel):
@@ -160,8 +200,3 @@ class InterviewQuestionUpdate(BaseModel):
     question: str | None = None
     answer: str | None = None
     difficulty: str | None = None
-
-
-class StepScoreItem(BaseModel):
-    step: int
-    score: float

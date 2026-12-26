@@ -23,6 +23,7 @@ from app.models.jd_analysis import JDAnalysis
 from app.models.skill import Skill
 from app.models.job import Job
 from app.models.quiz import Question, QuizSession
+from app.services.ai_gate import current_user_id
 from app.models.feynman import FeynmanTopic
 
 SESSION_COOKIE_NAME = "rp_session"
@@ -154,6 +155,7 @@ async def get_current_user(
             )
         )).scalar_one_or_none()
         if user:
+            current_user_id.set(user.id)
             return user
         raise HTTPException(status_code=401, detail="未登录或会话已过期")
 
@@ -167,6 +169,7 @@ async def get_current_user(
             select(User).order_by(User.id).limit(1)
         )).scalar_one_or_none()
         if user:
+            current_user_id.set(user.id)
             return user
     raise HTTPException(status_code=401, detail="未登录或会话已过期")
 
