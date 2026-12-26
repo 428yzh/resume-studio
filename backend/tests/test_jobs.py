@@ -1,6 +1,9 @@
-"""TC-JOB 系列：岗位推荐 workflow（结构化画像 → 单次联网搜索 → 代码校验/过滤 → 信封报错）"""
+"""TC-JOB 系列：岗位推荐 workflow（结构化画像 → 单次联网搜索 → 字段白名单 → 信封报错）
+
+渠道 / 地域 / 在招时间由 prompt 约束，代码层不再过滤；只保留字段完整性校验与日志打点。
+"""
 import json
-from datetime import date, datetime, timedelta
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -12,30 +15,16 @@ from app.models.resume import Resume
 from app.services.job_service import (
     FALLBACK_POSITION,
     PROFILE_MAX_SKILLS,
-    SEARCH_WINDOW_DAYS,
+    SEARCH_SYSTEM_PROMPT,
     JobSearchError,
     _clean_job_item,
     _extract_json_array,
+    _search_request,
     build_search_profile,
-    classify_posted_at,
-    filter_and_dedupe,
-    normalize_url,
     search_jobs,
 )
 
 from .conftest import TEST_USER_ID
-
-TODAY = date(2026, 10, 15)  # 纯函数测试固定「今天」，断言才有确定性
-
-
-def days_ago(n: int) -> str:
-    return (TODAY - timedelta(days=n)).isoformat()
-
-
-def ok_stats(**over) -> dict:
-    stats = {"raw": 1, "invalid": 0, "stale": 0, "dup": 0, "unknown": 0, "overseas": 0, "kept": 1}
-    stats.update(over)
-    return stats
 
 
 @pytest.mark.asyncio
@@ -73,20 +62,17 @@ class TestJobs:
         await db_session.commit()
 
         async def fake(profile):
-            return (
-                [{
-                    "title": "前端工程师",
-                    "company": "腾讯",
-                    "city": "深圳",
-                    "salary": "20-40K",
-                    "experience": "3-5年",
-                    "education": "本科",
-                    "jd": "精通 React 与 TypeScript",
-                    "url": "https://example.com/job/1",
-                    "posted_at": "2026-09-20",
-                }],
-                ok_stats(),
-            )
+            return [{
+                "title": "前端工程师",
+                "company": "腾讯",
+                "city": "深圳",
+                "salary": "20-40K",
+                "experience": "3-5年",
+                "education": "本科",
+                "jd": "精通 React 与 TypeScript",
+                "url": "https://example.com/job/1",
+                "posted_at": "2026-09-20",
+            }]
 
         monkeypatch.setattr("app.api.jobs.search_jobs", fake)
 
@@ -94,7 +80,7 @@ class TestJobs:
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "ok"
-        assert "搜到" in data["message"]
+        assert data["message"] == "岗位已更新"
         assert len(data["jobs"]) == 1
         assert data["jobs"][0]["posted_at"] == "2026-09-20"
 
@@ -160,12 +146,15 @@ class TestJobs:
 
     async def test_extract_and_clean_items(self):
         """TC-JOB-007: 解析模型输出（含 ```json 代码块）+ 字段白名单过滤"""
-        text = '```json\n[{"title": "岗位A", "url": "https://a.com", "salary": "20K"}, {"title": "无链接岗位", "url": ""}]\n```'
+        text = ('```json\n[{"title": "岗位A", "company": "甲公司", "url": "https://a.com", "salary": "20K"}, '
+                '{"title": "无链接岗位", "company": "乙公司", "url": ""}, '
+                '{"title": "无公司岗位", "url": "https://c.com"}]\n```')
         items = _extract_json_array(text)
-        assert len(items) == 2
+        assert len(items) == 3
         kept = [j for j in (_clean_job_item(i) for i in items) if j]
         assert len(kept) == 1
         assert kept[0]["title"] == "岗位A"
+        assert kept[0]["company"] == "甲公司"
         assert kept[0]["url"] == "https://a.com"
         assert kept[0]["posted_at"] is None
 
@@ -175,70 +164,27 @@ class TestJobs:
         assert _extract_json_array("") is None
         assert _extract_json_array("[]") == []
 
-    async def test_classify_posted_at_branches(self):
-        """TC-JOB-009: 日期真实性校验六分支（含窗口边界 / 未来 / 离谱 / ISO 时间戳）"""
-        cases = [
-            (days_ago(SEARCH_WINDOW_DAYS), "ok", days_ago(SEARCH_WINDOW_DAYS)),          # 边界：恰好在第 30 天
-            (days_ago(SEARCH_WINDOW_DAYS + 1), "stale", days_ago(SEARCH_WINDOW_DAYS + 1)),
-            (days_ago(0), "ok", days_ago(0)),
-            ((TODAY + timedelta(days=1)).isoformat(), "ok", (TODAY + timedelta(days=1)).isoformat()),  # 时区容差
-            ((TODAY + timedelta(days=2)).isoformat(), "unknown", None),                  # 未来太远 → 不可信
-            ("2014-12-31", "unknown", None),                                             # 离谱早 → 不可信
-            ("2026-09-20T00:00:00", "ok", "2026-09-20"),                                 # ISO 时间戳截 T
-            ("上周", "unknown", None),
-            (None, "unknown", None),
-            ("", "unknown", None),
-        ]
-        for raw, expected_verdict, expected_date in cases:
-            verdict, normalized = classify_posted_at(raw, TODAY)
-            assert (verdict, normalized) == (expected_verdict, expected_date), f"raw={raw!r}"
+    async def test_prompt_limits_channels(self):
+        """TC-JOB-009: 渠道约束写进 prompt —— 六个招聘渠道 + 排除学校就业网/校招/内推/聚合页"""
+        for channel in ("zhipin.com", "liepin.com", "lagou.com", "zhaopin.com", "51job.com", "公司官网社招页"):
+            assert channel in SEARCH_SYSTEM_PROMPT, f"缺渠道 {channel}"
+        for banned in ("edu.cn", "校园招聘", "内推", "referral", "面经", "aggregator"):
+            assert banned in SEARCH_SYSTEM_PROMPT, f"缺排除项 {banned}"
+        assert "mainland China" in SEARCH_SYSTEM_PROMPT
 
-    async def test_filter_and_dedupe(self):
-        """TC-JOB-010: 代码层闸门 —— 超窗丢弃 / 不可信保留置空 / url 与 (title,company) 双键去重"""
-        items = [
-            {"title": "A", "company": "X", "url": "https://a.com/job/1?utm=1", "posted_at": days_ago(5)},
-            {"title": "A", "company": "X", "url": "https://other.com/2", "posted_at": None},  # (title,company) 重复
-            {"title": "B", "company": "Y", "url": "https://a.com/job/1", "posted_at": None},  # 归一化 url 重复
-            {"title": "C", "company": "Z", "url": "https://c.com", "posted_at": days_ago(SEARCH_WINDOW_DAYS + 10)},
-            {"title": "D", "company": "W", "url": "https://d.com", "posted_at": "未来"},
-            {"title": "", "url": "https://e.com"},  # 信息不完整
-        ]
-        jobs, stats = filter_and_dedupe(items, TODAY)
+    async def test_search_request_is_json_serializable(self):
+        """TC-JOB-014: 请求体要能直接 json 序列化（httpx json= 会炸 set）"""
+        req = _search_request({"skills": ["React"]})
+        json.dumps(req)  # 抛 TypeError = 请求根本发不出去
+        assert req["thinking"] == {"type": "disabled"}
 
-        assert [j["title"] for j in jobs] == ["A", "D"]
-        assert jobs[0]["posted_at"] == days_ago(5)
-        assert jobs[1]["posted_at"] is None
-        assert stats == {"raw": 6, "invalid": 1, "stale": 1, "dup": 2, "unknown": 1, "overseas": 0, "kept": 2}
-
-    async def test_normalize_url(self):
-        """TC-JOB-011: 去重键归一（剥 query/fragment、host 小写、去尾斜杠；path 大小写保留）"""
-        assert normalize_url("https://Example.com/Job/1?utm=1#top") == "https://example.com/Job/1"
-        assert normalize_url("https://a.com/jobs/") == "https://a.com/jobs"
-        assert normalize_url("https://a.com") == "https://a.com"
-        assert normalize_url("not a url") == "not a url"
-
-    async def test_filter_drops_overseas(self):
-        """TC-JOB-017: 海外岗位代码层兜底 —— 纯英文城市名 / 海外城市与国家名丢弃；城市未知不猜、保留"""
-        items = [
-            {"title": "国内岗位", "company": "甲", "url": "https://a.com", "city": "杭州"},
-            {"title": "英文城市", "company": "乙", "url": "https://b.com", "city": "Singapore"},
-            {"title": "海外城市", "company": "丙", "url": "https://c.com", "city": "东京"},
-            {"title": "带国家", "company": "丁", "url": "https://d.com", "city": "美国 · 旧金山"},
-            {"title": "城市未知", "company": "戊", "url": "https://e.com"},
-        ]
-        jobs, stats = filter_and_dedupe(items, TODAY)
-
-        assert [j["title"] for j in jobs] == ["国内岗位", "城市未知"]
-        assert stats["overseas"] == 3
-
-    async def test_search_pipeline_end_to_end(self, monkeypatch):
-        """TC-JOB-012: 端到端管线（mock 网络层）—— 解析 → 日期校验 → 过滤 → 去重 → stats"""
-        monkeypatch.setattr(settings, "deepseek_api_key", "test")
+    async def test_search_pipeline_end_to_end(self, monkeypatch, caplog):
+        """TC-JOB-012: 端到端管线（mock 网络层）—— 解析 → 字段白名单 → 日期归一；坏条目打日志不拦批"""
+        monkeypatch.setattr(settings, "deepseek_search_api_key", "test")
         body = json.dumps([
-            {"title": "新岗位", "company": "甲", "url": "https://a.com/job/1", "posted_at": "2026-10-10"},
-            {"title": "重复岗位", "company": "乙", "url": "https://a.com/job/1?utm_source=x", "posted_at": None},
-            {"title": "过期岗位", "company": "丙", "url": "https://b.com/job/2", "posted_at": "2026-08-01"},
-            {"title": "无日期岗位", "company": "丁", "url": "https://c.com/job/3"},
+            {"title": "新岗位", "company": "甲", "url": "https://a.com/job/1", "posted_at": "2026-10-10T09:00:00"},
+            {"title": "无日期岗位", "company": "丁", "url": "https://c.com/job/3", "posted_at": "3天前"},
+            {"title": "无公司岗位", "url": "https://b.com/job/2", "posted_at": "2026-10-01"},
         ])
 
         async def fake_api(profile):
@@ -249,16 +195,17 @@ class TestJobs:
 
         monkeypatch.setattr("app.services.job_service._call_search_api", fake_api)
 
-        jobs, stats = await search_jobs({"skills": ["React"]}, today=TODAY)
+        with caplog.at_level(logging.WARNING, logger="app.services.job_service"):
+            jobs = await search_jobs({"skills": ["React"]})
 
         assert [j["title"] for j in jobs] == ["新岗位", "无日期岗位"]
-        assert jobs[0]["posted_at"] == "2026-10-10"
-        assert jobs[1]["posted_at"] is None
-        assert stats == {"raw": 4, "invalid": 0, "stale": 1, "dup": 1, "unknown": 1, "overseas": 0, "kept": 2}
+        assert jobs[0]["posted_at"] == "2026-10-10"  # ISO 时间戳归一到日期
+        assert jobs[1]["posted_at"] is None  # 解析不了 = 日期未知
+        assert "skip malformed job item" in caplog.text  # 坏条目只打点
 
     async def test_search_no_key_raises_without_network(self, monkeypatch):
         """TC-JOB-013: 无 key → JobSearchError，不触网"""
-        monkeypatch.setattr(settings, "deepseek_api_key", "")
+        monkeypatch.setattr(settings, "deepseek_search_api_key", "")
 
         async def must_not_call(profile):
             raise AssertionError("无 key 时不应发起网络请求")
@@ -271,7 +218,7 @@ class TestJobs:
 
     async def test_search_unparseable_output_raises(self, monkeypatch):
         """TC-JOB-014: 模型输出没有可解析数组 → JobSearchError（≠ empty）"""
-        monkeypatch.setattr(settings, "deepseek_api_key", "test")
+        monkeypatch.setattr(settings, "deepseek_search_api_key", "test")
 
         async def fake_api(profile):
             return {"content": [{"type": "text", "text": "抱歉，没有找到相关岗位"}]}
@@ -279,7 +226,7 @@ class TestJobs:
         monkeypatch.setattr("app.services.job_service._call_search_api", fake_api)
 
         with pytest.raises(JobSearchError) as exc:
-            await search_jobs({"skills": []}, today=TODAY)
+            await search_jobs({"skills": []})
         assert "解析失败" in str(exc.value)
 
     async def test_refresh_empty_wipes_cache(self, client, db_session, monkeypatch):
@@ -288,7 +235,7 @@ class TestJobs:
         await db_session.commit()
 
         async def empty(profile):
-            return [], {"raw": 0, "invalid": 0, "stale": 0, "dup": 0, "unknown": 0, "overseas": 0, "kept": 0}
+            return []
 
         monkeypatch.setattr("app.api.jobs.search_jobs", empty)
 
@@ -300,30 +247,3 @@ class TestJobs:
 
         resp2 = await client.get("/api/jobs")
         assert resp2.json() == []
-
-    async def test_error_prunes_expired_cache(self, client, db_session, monkeypatch):
-        """TC-JOB-016: error 路径 prune —— 超窗行 / 日期未知但缓存很老的行清掉，新鲜的留下"""
-        today = date.today()
-        db_session.add(Job(
-            user_id=TEST_USER_ID, title="超窗岗位", url="https://a.com/1",
-            posted_at=(today - timedelta(days=SEARCH_WINDOW_DAYS + 10)).isoformat(),
-        ))
-        db_session.add(Job(
-            user_id=TEST_USER_ID, title="日期未知但缓存很老", url="https://b.com/2",
-            created_at=datetime.now() - timedelta(days=SEARCH_WINDOW_DAYS + 10),
-        ))
-        db_session.add(Job(
-            user_id=TEST_USER_ID, title="新鲜岗位", url="https://c.com/3",
-            posted_at=(today - timedelta(days=3)).isoformat(),
-        ))
-        await db_session.commit()
-
-        async def fail(profile):
-            raise JobSearchError("AI 服务未配置，请设置 DEEPSEEK_API_KEY")
-
-        monkeypatch.setattr("app.api.jobs.search_jobs", fail)
-
-        resp = await client.post("/api/jobs/refresh")
-        data = resp.json()
-        assert data["status"] == "error"
-        assert [j["title"] for j in data["jobs"]] == ["新鲜岗位"]

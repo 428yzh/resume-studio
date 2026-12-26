@@ -164,6 +164,31 @@ async def test_skill_child_routes_require_ownership(client_factory):
     assert (await b.delete(f"/api/skills/{sid}")).status_code == 404
 
 
+async def test_favorite_annotations_listed_per_user(client_factory):
+    """TC-USER-006b: 问一问收藏列表只返回本人的收藏，且只含 favorite 便签"""
+    (a, _), (b, _) = await _two_users(client_factory)
+    sid_a = (await a.post("/api/skills", json={"name": "A 技能", "notes": "说明"})).json()["id"]
+    sid_b = (await b.post("/api/skills", json={"name": "B 技能", "notes": "说明"})).json()["id"]
+    items = [
+        {"id": "n1", "parentId": None, "anchor": None, "title": "收藏主题", "favorite": True,
+         "messages": [{"role": "user", "content": "问"}, {"role": "ai", "content": "答"}], "createdAt": 10},
+        {"id": "n2", "parentId": None, "anchor": None, "title": "普通主题",
+         "messages": [], "createdAt": 20},
+    ]
+    await a.put(f"/api/skills/{sid_a}/annotations", json={"unit_key": "1,2", "items": items})
+    await b.put(f"/api/skills/{sid_b}/annotations", json={
+        "unit_key": "3", "items": [{**items[0], "id": "nb", "title": "B 收藏"}],
+    })
+
+    favs = (await a.get("/api/skills/favorites/annotations")).json()
+    assert len(favs) == 1
+    assert favs[0]["skill_id"] == sid_a
+    assert favs[0]["skill_name"] == "A 技能"
+    assert favs[0]["unit_key"] == "1,2"
+    assert favs[0]["title"] == "收藏主题"
+    assert favs[0]["question"] == "问" and favs[0]["answer"] == "答"
+
+
 async def test_other_users_answers_do_not_score_graph(client_factory, db_session):
     """TC-USER-008: A 的答题记录不进 B 的图谱分（_node_evidence 按 user 过滤）"""
     (_, a_id), (b, b_id) = await _two_users(client_factory)
@@ -256,10 +281,19 @@ async def test_quiz_session_isolation(client_factory):
 
 # ─── 费曼 / 岗位 ───────────────────────────────────
 
-async def test_feynman_isolation(client_factory):
+async def test_feynman_isolation(client_factory, monkeypatch):
     """TC-USER-013: 费曼房间列表/详情/发消息/问题/报告/删除按用户隔离"""
     (a, _), (b, _) = await _two_users(client_factory)
-    tid = (await a.post("/api/feynman/topics", json={"name": "闭包"})).json()["id"]
+
+    async def fake_graph(name, notes=""):
+        return {"nodes": [{"id": "1", "title": "块", "children": []}], "degraded": False, "issues": []}
+
+    monkeypatch.setattr("app.api.skills.generate_knowledge_graph", fake_graph)
+    skill_id = (await a.post("/api/skills", json={"name": "闭包", "notes": "测试用"})).json()["id"]
+    await a.post(f"/api/skills/{skill_id}/graph")
+    tid = (await a.post(
+        "/api/feynman/topics", json={"skill_id": skill_id, "node_ids": ["1"]}
+    )).json()["id"]
 
     assert (await b.get("/api/feynman/topics")).json() == []
     assert (await b.get(f"/api/feynman/topics/{tid}")).status_code == 404
@@ -276,8 +310,7 @@ async def test_feynman_isolation(client_factory):
 async def test_jobs_cache_isolated(client_factory, db_session, monkeypatch):
     """TC-USER-014: 刷新只换本人的岗位缓存，不动别人的"""
     async def empty(profile):
-        return [], {"raw": 0, "invalid": 0, "stale": 0, "dup": 0,
-                    "unknown": 0, "overseas": 0, "kept": 0}
+        return []
 
     monkeypatch.setattr("app.api.jobs.search_jobs", empty)
     (a, a_id), (b, b_id) = await _two_users(client_factory)

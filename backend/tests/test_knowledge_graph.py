@@ -111,6 +111,41 @@ async def test_graph_endpoints_roundtrip(client, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_self_assessment_roundtrip(client, monkeypatch):
+    """第三层熟悉度自评：只收直接子点、0/1/2；GET 图谱时带回来"""
+    resp = await client.post("/api/skills", json={"name": "TC-GRAPH 自评技能", "notes": "测试用"})
+    skill_id = resp.json()["id"]
+    try:
+        async def fake_graph(name, notes=""):
+            return {"nodes": _assign_ids(_ok_graph()), "degraded": False, "issues": []}
+
+        monkeypatch.setattr("app.api.skills.generate_knowledge_graph", fake_graph)
+        await client.post(f"/api/skills/{skill_id}/graph")
+
+        # 没评过 = 空对象；0 也要能存（明确「没接触」）
+        assert (await client.get(f"/api/skills/{skill_id}/graph")).json()["self_assessment"] == {}
+        put = await client.put(
+            f"/api/skills/{skill_id}/self-assessment",
+            json={"ratings": {"1.1": 2, "1.2": 1, "1.3": 0}},
+        )
+        assert put.status_code == 200
+        stored = (await client.get(f"/api/skills/{skill_id}/graph")).json()
+        assert stored["self_assessment"] == {"1.1": 2, "1.2": 1, "1.3": 0}
+
+        # 顶层主题不是第三层，不能评；越界档位也拦
+        bad_node = await client.put(
+            f"/api/skills/{skill_id}/self-assessment", json={"ratings": {"1": 2}},
+        )
+        assert bad_node.status_code == 400
+        bad_level = await client.put(
+            f"/api/skills/{skill_id}/self-assessment", json={"ratings": {"1.1": 3}},
+        )
+        assert bad_level.status_code == 400
+    finally:
+        await client.delete(f"/api/skills/{skill_id}")
+
+
+@pytest.mark.asyncio
 async def test_empty_graph_not_persisted(client, monkeypatch):
     """生成失败（空图谱）不落库，重进页面仍是「未生成图谱」"""
     resp = await client.post("/api/skills", json={"name": "TC-GRAPH 空图技能", "notes": "测试用"})

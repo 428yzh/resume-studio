@@ -11,14 +11,30 @@ from app.models.feynman import FeynmanProblem
 from app.services import feynman as feynman_service
 
 
+_GRAPH = [{"id": "1", "title": "块1", "children": []}]
+
+
+async def _room(client, monkeypatch) -> dict:
+    """技能图谱 → 选第二层主题建房间"""
+    skill_id = (await client.post("/api/skills", json={"name": "TC-PROB 临时技能", "notes": "测试用"})).json()["id"]
+
+    async def fake_graph(name, notes=""):
+        return {"nodes": _GRAPH, "degraded": False, "issues": []}
+
+    monkeypatch.setattr("app.api.skills.generate_knowledge_graph", fake_graph)
+    await client.post(f"/api/skills/{skill_id}/graph")
+    return (await client.post("/api/feynman/topics", json={"skill_id": skill_id, "node_ids": ["1"]})).json()
+
+
 @pytest.mark.asyncio
 async def _create_problem(client, topic_id, content="讲不清楚 useRef 的返回值"):
     return await client.post(f"/api/feynman/topics/{topic_id}/problems", json={"content": content})
 
 
-async def _send_message(client, topic_id, content):
+async def _send_message(client, topic_id, content, node_id="1"):
     async with client.stream(
-        "POST", f"/api/feynman/topics/{topic_id}/message", json={"content": content}
+        "POST", f"/api/feynman/topics/{topic_id}/message",
+        json={"content": content, "node_id": node_id},
     ) as resp:
         text = ""
         async for chunk in resp.aiter_text():
@@ -28,8 +44,8 @@ async def _send_message(client, topic_id, content):
 
 # ─── 手动创建 ──────────────────────────────────────────
 @pytest.mark.asyncio
-async def test_create_problem(client):
-    created = (await client.post("/api/feynman/topics", json={"name": "React Hooks"})).json()
+async def test_create_problem(client, monkeypatch):
+    created = await _room(client, monkeypatch)
     resp = await _create_problem(client, created["id"])
     assert resp.status_code == 201
     data = resp.json()
@@ -41,8 +57,8 @@ async def test_create_problem(client):
 
 
 @pytest.mark.asyncio
-async def test_create_problem_empty_400(client):
-    created = (await client.post("/api/feynman/topics", json={"name": "React Hooks"})).json()
+async def test_create_problem_empty_400(client, monkeypatch):
+    created = await _room(client, monkeypatch)
     resp = await _create_problem(client, created["id"], content="   ")
     assert resp.status_code == 400
 
@@ -55,8 +71,8 @@ async def test_create_problem_topic_not_found(client):
 
 # ─── 标记解决 / 重开 ───────────────────────────────────
 @pytest.mark.asyncio
-async def test_resolve_problem(client):
-    created = (await client.post("/api/feynman/topics", json={"name": "React Hooks"})).json()
+async def test_resolve_problem(client, monkeypatch):
+    created = await _room(client, monkeypatch)
     problem = (await _create_problem(client, created["id"])).json()
     resp = await client.put(
         f"/api/feynman/topics/{created['id']}/problems/{problem['id']}", json={"status": "resolved"}
@@ -68,8 +84,8 @@ async def test_resolve_problem(client):
 
 
 @pytest.mark.asyncio
-async def test_reopen_problem(client):
-    created = (await client.post("/api/feynman/topics", json={"name": "React Hooks"})).json()
+async def test_reopen_problem(client, monkeypatch):
+    created = await _room(client, monkeypatch)
     problem = (await _create_problem(client, created["id"])).json()
     pid = problem["id"]
     await client.put(f"/api/feynman/topics/{created['id']}/problems/{pid}", json={"status": "resolved"})
@@ -80,8 +96,8 @@ async def test_reopen_problem(client):
 
 
 @pytest.mark.asyncio
-async def test_update_problem_invalid_status_400(client):
-    created = (await client.post("/api/feynman/topics", json={"name": "React Hooks"})).json()
+async def test_update_problem_invalid_status_400(client, monkeypatch):
+    created = await _room(client, monkeypatch)
     problem = (await _create_problem(client, created["id"])).json()
     resp = await client.put(
         f"/api/feynman/topics/{created['id']}/problems/{problem['id']}", json={"status": "done"}
@@ -90,8 +106,8 @@ async def test_update_problem_invalid_status_400(client):
 
 
 @pytest.mark.asyncio
-async def test_update_problem_not_found(client):
-    created = (await client.post("/api/feynman/topics", json={"name": "React Hooks"})).json()
+async def test_update_problem_not_found(client, monkeypatch):
+    created = await _room(client, monkeypatch)
     resp = await client.put(
         f"/api/feynman/topics/{created['id']}/problems/99999", json={"status": "resolved"}
     )
@@ -100,8 +116,8 @@ async def test_update_problem_not_found(client):
 
 # ─── 级联删除 ──────────────────────────────────────────
 @pytest.mark.asyncio
-async def test_delete_topic_cascades_problems(client, db_session):
-    created = (await client.post("/api/feynman/topics", json={"name": "React Hooks"})).json()
+async def test_delete_topic_cascades_problems(client, db_session, monkeypatch):
+    created = await _room(client, monkeypatch)
     await _create_problem(client, created["id"])
     assert (await client.delete(f"/api/feynman/topics/{created['id']}")).status_code == 200
     result = await db_session.execute(select(FeynmanProblem))
@@ -110,8 +126,8 @@ async def test_delete_topic_cascades_problems(client, db_session):
 
 # ─── 列表 presence 标记（不显示数量）────────────────────
 @pytest.mark.asyncio
-async def test_list_has_problems_marker(client):
-    created = (await client.post("/api/feynman/topics", json={"name": "React Hooks"})).json()
+async def test_list_has_problems_marker(client, monkeypatch):
+    created = await _room(client, monkeypatch)
     assert (await client.get("/api/feynman/topics")).json()[0]["has_problems"] is False
 
     await _create_problem(client, created["id"])
@@ -125,8 +141,8 @@ async def test_list_has_problems_marker(client):
 
 
 @pytest.mark.asyncio
-async def test_topic_detail_includes_problems(client):
-    created = (await client.post("/api/feynman/topics", json={"name": "React Hooks"})).json()
+async def test_topic_detail_includes_problems(client, monkeypatch):
+    created = await _room(client, monkeypatch)
     await _create_problem(client, created["id"], "A 卡点")
     await _create_problem(client, created["id"], "B 卡点")
     detail = (await client.get(f"/api/feynman/topics/{created['id']}")).json()
@@ -137,17 +153,26 @@ async def test_topic_detail_includes_problems(client):
 # ─── 零卡点轮自动解决 ─────────────────────────────────
 @pytest.mark.asyncio
 async def test_send_message_auto_resolves_on_clean_round(client, monkeypatch):
-    created = (await client.post("/api/feynman/topics", json={"name": "React Hooks"})).json()
+    created = await _room(client, monkeypatch)
     await _create_problem(client, created["id"], "生命周期理解不清")
 
-    async def fake_assess(name, messages, level, breadth_left, depth_left):
-        return {"level": level + 1, "action": "ask_example", "blind_spot": "", "error": ""}
+    async def fake_diagnose(name, messages, points, focus_node_id, evidenced, pending_terms=None):
+        return {
+            "dimensions": [{
+                "dimension": "accuracy", "score": 0.6,
+                "evidence": ["生命周期讲清楚了"],
+                "judge_reason": "讲对了", "missing": [], "follow_up": [],
+                "confidence": "high",
+            }],
+            "term_issues": [], "node_id": None, "degraded": False,
+        }
 
-    async def fake_stream(name, messages, level, action, blind_spot, error=""):
+    async def fake_stream(name, messages, action, focus_dimension, updates, term_issues,
+                       degraded=False, uncovered_children=None, pending_terms=None):
         yield json.dumps({"content": "我听懂了", "done": True})
 
-    monkeypatch.setattr(feynman_service, "assess_level", fake_assess)
-    monkeypatch.setattr(feynman_service, "feynman_tutor_stream", fake_stream)
+    monkeypatch.setattr(feynman_service, "diagnose_rubric", fake_diagnose)
+    monkeypatch.setattr(feynman_service, "feynman_room_stream", fake_stream)
 
     status, _ = await _send_message(client, created["id"], "我把生命周期讲清楚了。")
     assert status == 200
@@ -158,17 +183,26 @@ async def test_send_message_auto_resolves_on_clean_round(client, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_send_message_keeps_problems_with_blind_spot(client, monkeypatch):
-    created = (await client.post("/api/feynman/topics", json={"name": "React Hooks"})).json()
+    created = await _room(client, monkeypatch)
     await _create_problem(client, created["id"], "生命周期理解不清")
 
-    async def fake_assess(name, messages, level, breadth_left, depth_left):
-        return {"level": level + 1, "action": "ask_example", "blind_spot": "依赖数组还是缺一环", "error": ""}
+    async def fake_diagnose(name, messages, points, focus_node_id, evidenced, pending_terms=None):
+        return {
+            "dimensions": [{
+                "dimension": "causality", "score": 0.6,
+                "evidence": ["再补讲一次"],
+                "judge_reason": "因果还缺一环", "missing": ["依赖数组还是缺一环"],
+                "follow_up": [], "confidence": "high",
+            }],
+            "term_issues": [], "node_id": None, "degraded": False,
+        }
 
-    async def fake_stream(name, messages, level, action, blind_spot, error=""):
+    async def fake_stream(name, messages, action, focus_dimension, updates, term_issues,
+                       degraded=False, uncovered_children=None, pending_terms=None):
         yield json.dumps({"content": "还有一环没讲清", "done": True})
 
-    monkeypatch.setattr(feynman_service, "assess_level", fake_assess)
-    monkeypatch.setattr(feynman_service, "feynman_tutor_stream", fake_stream)
+    monkeypatch.setattr(feynman_service, "diagnose_rubric", fake_diagnose)
+    monkeypatch.setattr(feynman_service, "feynman_room_stream", fake_stream)
 
     status, _ = await _send_message(client, created["id"], "我再补讲一次。")
     assert status == 200

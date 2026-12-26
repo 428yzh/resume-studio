@@ -1,4 +1,10 @@
 import asyncio
+import os
+
+# 必须在 import 任何 app 模块之前设好：connection.py 在模块级就用 settings.database_url
+# 创建 engine，默认值已经是 PostgreSQL。单测走内存 SQLite，不该要求机器上有 asyncpg。
+os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
+
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient, ASGITransport
@@ -6,9 +12,13 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 
 from app.auth import get_current_user
+from app.config import settings
 from app.database.connection import Base, get_db
 from app.main import app
 from app.models.user import User
+
+# 测试不触发「加技能 → 被动抓面试题」的真实网络任务
+settings.truth_sync_enabled = False
 
 TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 TEST_USER_ID = 1
@@ -72,7 +82,16 @@ def _reset_auth_state(monkeypatch):
     monkeypatch.setattr(settings, "smtp_host", "")
     monkeypatch.setattr(settings, "smtp_from", "")
     monkeypatch.setattr(settings, "smtp_user", "")
+    monkeypatch.setattr(settings, "mail_dev_log", False)
     monkeypatch.setattr(settings, "app_base_url", "http://test")
+
+    # 费曼旁听反馈默认不调真 AI；要测 reflection 帧的用例自己换掉
+    from app.services import feynman as feynman_service
+
+    async def _no_reflect(name, content):
+        return {"praise": "", "listen": ""}
+
+    monkeypatch.setattr(feynman_service, "reflect_round", _no_reflect)
 
 
 @pytest_asyncio.fixture(scope="function")

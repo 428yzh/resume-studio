@@ -173,14 +173,16 @@ async def test_assessment_isolated_from_history(client, db_session, monkeypatch)
         answers = {str(q["id"]): _answer(q) for q in detail["questions"]}
         await client.post(f"/api/quiz/sessions/{started['session_id']}/submit", json={"answers": answers})
 
+        # 本场单元分照常出（结果页那条链路自己造 quiz 桶）
         detail = (await client.get(f"/api/quiz/sessions/{started['session_id']}")).json()
         assert detail["unit_scores"][0]["score"] == 100  # 本场只看本场
 
-        # 工作台现算：子节点 1.1 的历史 0 分把顶层 1 拉成 0（更深证据优先）
+        # 但**工作台图谱不再吃答题证据**（2026-11-12）：出题入口全下线，
+        # 历史答题不能冒充「现在会不会」，图谱只认费曼
         graph = (await client.get(f"/api/skills/{skill_id}/graph")).json()
-        assert graph["scores"]["1.1"]["score"] == 0
-        assert graph["scores"]["1"]["score"] == 0
-        assert graph["scores"]["1"]["own"] == 3  # 本场 3 题直接挂在顶层
+        assert graph["scores"]["1.1"]["score"] is None
+        assert graph["scores"]["1"]["score"] is None
+        assert graph["scores"]["1"]["own"] == 0
     finally:
         await client.delete(f"/api/skills/{skill_id}")
 

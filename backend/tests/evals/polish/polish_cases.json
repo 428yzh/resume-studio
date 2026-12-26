@@ -1,0 +1,165 @@
+{
+  "suite": "polish",
+  "version": "v1",
+  "note": "用例都来自真实简历写法。must_keep = 原文里的硬事实（数字/公司/技术/学历），润色后必须还在；forbidden_new = 这批原文里没有、不能被 AI 加上去的东西。",
+  "cases": [
+    {
+      "id": "POL-01",
+      "section_key": "summary",
+      "content": "3 年前端经验，做过 React 后台系统。负责过订单模块，用 TypeScript 和 Vite。熟悉性能优化。",
+      "target_position": "前端开发工程师",
+      "target_company": "某电商公司",
+      "must_keep": [
+        "3 年",
+        "React",
+        "TypeScript",
+        "Vite",
+        "订单"
+      ],
+      "forbidden_new": [
+        "Node.js",
+        "团队管理",
+        "从 0 到 1"
+      ]
+    },
+    {
+      "id": "POL-02",
+      "section_key": "experience",
+      "content": "在 XX 科技做后端开发。把订单接口的 QPS 从 800 提升到 2400，P95 从 900ms 降到 220ms。主要是加了缓存和索引。",
+      "target_position": "后端开发工程师",
+      "must_keep": [
+        "XX 科技",
+        "800",
+        "2400",
+        "900ms",
+        "220ms",
+        "缓存",
+        "索引"
+      ],
+      "forbidden_new": [
+        "微服务",
+        "Kubernetes",
+        "千万级"
+      ]
+    },
+    {
+      "id": "POL-03",
+      "section_key": "project",
+      "content": "做了一个简历管理工具，前后端都是自己写的，用 React 和 FastAPI，支持导出 PDF。大概有 100 个用户在用。",
+      "target_position": "全栈开发工程师",
+      "must_keep": [
+        "React",
+        "FastAPI",
+        "PDF",
+        "100"
+      ],
+      "forbidden_new": [
+        "日活",
+        "融资",
+        "千万用户"
+      ]
+    },
+    {
+      "id": "POL-04",
+      "section_key": "experience",
+      "content": "负责测试工作，写了很多用例，发现了不少 bug，也搭了自动化测试。",
+      "target_position": "测试开发工程师",
+      "must_keep": [
+        "测试",
+        "用例",
+        "自动化"
+      ],
+      "forbidden_new": [
+        "Pytest",
+        "Selenium",
+        "覆盖率 90%"
+      ]
+    },
+    {
+      "id": "POL-05",
+      "section_key": "summary",
+      "content": "做过 RAG 相关的功能，知道向量检索的基本流程。日常用 Python 写服务，也会一点前端。",
+      "target_position": "AI 应用开发工程师",
+      "target_company": "某 AI 公司",
+      "must_keep": [
+        "RAG",
+        "向量检索",
+        "Python"
+      ],
+      "forbidden_new": [
+        "微调",
+        "大模型训练",
+        "顶会论文"
+      ]
+    },
+    {
+      "id": "POL-06",
+      "section_key": "project",
+      "content": "优化了首页加载速度，首屏时间从 4.2 秒降到 1.1 秒，做法是拆包加懒加载。",
+      "target_position": "前端性能方向",
+      "must_keep": [
+        "4.2",
+        "1.1",
+        "拆包",
+        "懒加载"
+      ],
+      "forbidden_new": [
+        "CDN 全国节点",
+        "PWA",
+        "百万级访问"
+      ]
+    },
+    {
+      "id": "POL-07",
+      "section_key": "experience",
+      "content": "带过 3 个人的小组，负责排期和代码评审，也做过线上值班。",
+      "target_position": "技术负责人",
+      "must_keep": [
+        "3",
+        "排期",
+        "代码评审",
+        "线上值班"
+      ],
+      "forbidden_new": [
+        "10 人团队",
+        "部门负责人",
+        "架构师"
+      ]
+    },
+    {
+      "id": "POL-08",
+      "section_key": "summary",
+      "content": "硕士学历，计算机专业，2024 年毕业。毕业后做了一年 Web 开发。",
+      "target_position": "软件开发工程师",
+      "must_keep": [
+        "硕士",
+        "计算机",
+        "2024",
+        "一年"
+      ],
+      "forbidden_new": [
+        "博士",
+        "985",
+        "海外留学"
+      ]
+    },
+    {
+      "id": "POL-09",
+      "section_key": "skills",
+      "content": "React：专家\nTypeScript：精通\nNode.js：熟练\nPostgreSQL：入门",
+      "target_position": "前端开发工程师",
+      "target_company": "某电商公司",
+      "must_keep": [
+        "React",
+        "TypeScript",
+        "Node.js",
+        "PostgreSQL"
+      ],
+      "forbidden_new": [
+        "Vue",
+        "Python",
+        "架构师"
+      ]
+    }
+  ]
+}

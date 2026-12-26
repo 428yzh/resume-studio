@@ -49,6 +49,20 @@ class TestSkills:
         names = {s["name"] for s in (await client.get("/api/skills")).json()}
         assert names == {"React", "Vue", "Docker"}
 
+    async def test_rename_to_duplicate_rejected(self, client):
+        """TC-SKILL-007: 改名也走同一套查重 —— 改成已有技能名 409，改自己/大小写不变不算重复"""
+        a = (await client.post("/api/skills", json={"name": "React", "category": "前端"})).json()
+        await client.post("/api/skills", json={"name": "Vue", "category": "前端"})
+
+        resp = await client.put(f"/api/skills/{a['id']}", json={"name": " vue "})
+        assert resp.status_code == 409
+        assert "不能重复" in resp.json()["detail"]
+
+        # 只把自己的名字改大小写 / 加空格：不跟别人冲突，正常保存
+        resp = await client.put(f"/api/skills/{a['id']}", json={"name": " React "})
+        assert resp.status_code == 200
+        assert resp.json()["name"] == " React "
+
     async def test_list_skills(self, client):
         """TC-SKILL-002: GET /api/skills 列出技能"""
         await client.post("/api/skills", json={"name": "React", "category": "前端"})

@@ -1,6 +1,6 @@
 """AI 审计日志 + 防注入加固（单点补丁）测试。
 
-mock client 走真实调用路径（polish_resume 等），验证：
+mock client 走真实调用路径（polish_section_stream 等），验证：
 - 审计日志：feature/status/token/response 全文/error
 - L1 加固：system 追加防注入声明、user 内容被 <user_input> 包裹
 - L2 检测：注入模式命中 → injection=1
@@ -88,9 +88,17 @@ def fake_client():
 
 
 async def test_audit_ok_and_hardening(fake_client, audit_capture):
-    result = await ai_service.polish_resume("工作经历", "写简历内容", "后端工程师")
+    fake_client.chat.completions.stream_chunks = [
+        FakeChunk("润色后的内容"),
+        FakeChunk("", usage=FakeUsage()),
+    ]
+    chunks = []
+    async for chunk in ai_service.polish_section_stream(
+        "experience", "写简历内容", "公司：A", "后端工程师", "B",
+    ):
+        chunks.append(json.loads(chunk))
 
-    assert result == "润色后的内容"
+    assert chunks[-1]["done"] is True
     kwargs = fake_client.chat.completions.calls[0]
     assert kwargs["max_tokens"] >= 8192  # 推理模型思考吃 token，2000 会让正文为空（见 ai_audit.log）
     msgs = kwargs["messages"]
@@ -98,9 +106,10 @@ async def test_audit_ok_and_hardening(fake_client, audit_capture):
     assert "【安全规则】" in msgs[0]["content"]
     assert msgs[1]["content"].startswith("<user_input>\n")
     assert msgs[1]["content"].endswith("\n</user_input>")
+    assert "【原文】" in msgs[1]["content"] and "写简历内容" in msgs[1]["content"]
 
     record = audit_capture.records[-1]
-    assert record["feature"] == "polish_resume"
+    assert record["feature"] == "polish_section_stream"
     assert record["status"] == "ok"
     assert record["prompt_tokens"] == 10
     assert record["completion_tokens"] == 20
@@ -108,31 +117,76 @@ async def test_audit_ok_and_hardening(fake_client, audit_capture):
     assert record["injection"] == 0
     assert record["response"] == "润色后的内容"
     assert record["error"] is None
+    # 提示词也要落盘：system（含安全声明）+ user（含定界符），且是脱敏后、实际发送的那份
+    assert record["messages"][0]["role"] == "system"
+    assert "【安全规则】" in record["messages"][0]["content"]
+    assert record["messages"][1]["content"].startswith("<user_input>\n")
+    assert record["tools"] is None
+
+
+async def test_audit_logs_tools_and_tool_calls(fake_client, audit_capture):
+    """提示词 + 工具定义 + 模型实际发起的工具调用都要进审计。"""
+    fn = type("F", (), {"name": "web_search", "arguments": '{"q":"react"}'})()
+    tc = type("TC", (), {"function": fn})()
+    resp = FakeResp(content="")
+    resp.choices[0].message.tool_calls = [tc]
+    fake_client.chat.completions.resp = resp
+
+    await fake_client.chat.completions.create(
+        model="m",
+        messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
+        tools=[{"type": "function", "function": {"name": "web_search"}}],
+    )
+    rec = audit_capture.records[-1]
+    assert rec["messages"][0]["content"].startswith("sys")
+    assert rec["messages"][1]["content"].startswith("<user_input>")
+    assert rec["tools"][0]["function"]["name"] == "web_search"
+    assert rec["tool_calls"][0]["name"] == "web_search"
+    assert rec["tool_calls"][0]["arguments"] == '{"q":"react"}'
 
 
 async def test_agent_calls_labelled_by_feature(fake_client, audit_capture):
-    """走 Agent 的调用（图谱/计划/讲解）feature 不能全记成 "call" —— 那就等于没打标签"""
+    """走 Agent 的调用（图谱/计划/讲解）记 agent 名，不能全记成 "call" —— 那就等于没打标签"""
     await ai_service.generate_knowledge_graph("React", "备注")
-    assert audit_capture.records[-1]["feature"] == "generate_knowledge_graph"
+    assert audit_capture.records[-1]["feature"] == "知识图谱"
 
 
-async def test_feynman_assess_labelled_by_feature(fake_client, audit_capture):
-    """_chat_json 是定级/覆盖度的共同帧，feature 必须越过它记成真正的功能名"""
+async def test_generator_inside_pipeline_labelled_by_agent_name(fake_client, audit_capture, monkeypatch):
+    """生成器在 review_pipeline 里被调用：调用栈只能看到 review_pipeline，
+    ContextVar 让审计记成 agent 名（知识点讲解），才分得清生成与评审。"""
+    async def fake_review(agent, content, ctx):
+        return {"passed": True, "critical": False, "feedback": "", "findings": [], "error": False}
+
+    monkeypatch.setattr(ai_service, "_review_agent", fake_review)
+    fake_client.chat.completions.resp = FakeResp(content="## 正文")
+
+    content, _ = await ai_service.review_pipeline(
+        ai_service.Agent("知识点讲解", "系统人设"), lambda fb: "上下文", []
+    )
+    assert content == "## 正文"
+    assert audit_capture.records[-1]["feature"] == "知识点讲解"
+
+
+async def test_reviewer_calls_labelled_by_agent_name(fake_client, audit_capture):
+    """评审者同样经 Agent.call：记「教学内容评审」，不记成 _review_agent"""
+    fake_client.chat.completions.resp = FakeResp(
+        content='{"passed": true, "findings": []}'
+    )
+    await ai_service._review_agent(ai_service._reviewer, "内容", "背景")
+    assert audit_capture.records[-1]["feature"] == "教学内容评审"
+
+
+async def test_feynman_diagnose_labelled_by_feature(fake_client, audit_capture):
+    """_chat_json 是诊断/报告的共同帧，feature 必须越过它记成真正的功能名"""
     from app.services import feynman as feynman_service
 
     fake_client.chat.completions.resp = FakeResp(
-        content='{"level": 2, "action": "ask_example", "blind_spot": "", "error": ""}'
+        content='{"dimensions": [], "term_issues": [], "node_id": null}'
     )
-    await feynman_service.assess_level("React Hooks", [{"role": "user", "content": "讲"}], 1, 2, 2)
-    assert audit_capture.records[-1]["feature"] == "assess_level"
-
-    fake_client.chat.completions.resp = FakeResp(
-        content='{"covered": ["1"], "action": "ask_example", "blind_spot": "", "error": ""}'
+    await feynman_service.diagnose_rubric(
+        "React Hooks", [{"role": "user", "content": "讲"}], [{"id": "1", "title": "块一"}], "1", set()
     )
-    await feynman_service.assess_coverage(
-        "React Hooks", [{"role": "user", "content": "讲"}], [{"id": "1", "title": "块一"}], 1, 2, 2
-    )
-    assert audit_capture.records[-1]["feature"] == "assess_coverage"
+    assert audit_capture.records[-1]["feature"] == "diagnose_rubric"
 
 
 async def test_audit_duration_unit(audit_capture):
@@ -199,14 +253,32 @@ async def test_audit_stream(fake_client, audit_capture):
     ]
 
     chunks = []
-    async for chunk in ai_service.polish_resume_stream("工作经历", "内容"):
+    async for chunk in ai_service.polish_section_stream("summary", "内容"):
         chunks.append(json.loads(chunk))
 
     assert chunks[-1]["done"] is True
-    assert fake_client.chat.completions.calls[0]["max_tokens"] >= 8192  # 同 polish_resume：思考吃光预算 → 空流
+    assert fake_client.chat.completions.calls[0]["max_tokens"] >= 8192  # 同 polish_section_stream：思考吃光预算 → 空流
     record = audit_capture.records[-1]
     assert record["status"] == "ok"
-    assert record["feature"] == "polish_resume_stream"
+    assert record["feature"] == "polish_section_stream"
     assert record["response"] == "你好，世界"  # 全文拼回
     assert record["prompt_tokens"] == 10  # 最后 chunk 的 usage
     assert record["completion_tokens"] == 20
+
+
+async def test_polish_skills_prompt_rules(fake_client):
+    """技能区块有独立规则：输入是「技能名：熟练度」清单，输出几条文字描述，不新增清单外内容"""
+    fake_client.chat.completions.stream_chunks = [
+        FakeChunk("精通 React 与 TypeScript"),
+        FakeChunk("", usage=FakeUsage()),
+    ]
+    chunks = []
+    async for chunk in ai_service.polish_section_stream("skills", "React：专家\nTypeScript：精通"):
+        chunks.append(json.loads(chunk))
+
+    assert chunks[-1]["done"] is True
+    system_prompt = fake_client.chat.completions.calls[0]["messages"][0]["content"]
+    assert "【这一段是专业技能清单】" in system_prompt
+    assert "技能名：熟练度" in system_prompt
+    assert "不新增清单里没有的技术、年限、数字" in system_prompt
+    assert "React：专家" in system_prompt  # few-shot 示例
