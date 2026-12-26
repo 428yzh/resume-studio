@@ -5,7 +5,6 @@ export interface Question {
   options: { key: string; text: string }[] | [];
   correct_answer: string;
   skill_ids: number[];
-  jd_analysis_id: number | null;
   created_at: string;
 }
 
@@ -65,7 +64,6 @@ export interface GenerateRequest {
   skill_id?: number;
   /** 单元块 = 这几个图谱节点（含子树）。每题会挂回块里的一个 node_id，答完分数落回节点 */
   node_ids?: string[];
-  jd_analysis_id?: number;
   counts?: { single_choice?: number; multi_choice?: number; essay?: number };
 }
 

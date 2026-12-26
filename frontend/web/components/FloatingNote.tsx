@@ -25,6 +25,16 @@ export default function FloatingNote({ initialText, onSave, posKey, onClose }: F
   const dragOffset = useRef({ x: 0, y: 0 });
   const posRef = useRef(pos);
   posRef.current = pos;
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  const clamp = (x: number, y: number) => {
+    const w = rootRef.current?.offsetWidth ?? 280;
+    const h = rootRef.current?.offsetHeight ?? 200;
+    return {
+      x: Math.max(0, Math.min(x, window.innerWidth - w)),
+      y: Math.max(0, Math.min(y, window.innerHeight - h)),
+    };
+  };
 
   // 面板切到别的单元时正文跟着换（同一单元的重渲染不动它，避免打字被打断）
   useEffect(() => { setText(initialText); }, [initialText, posKey]);
@@ -40,45 +50,58 @@ export default function FloatingNote({ initialText, onSave, posKey, onClose }: F
     try { localStorage.setItem(`${posKey}_pos`, JSON.stringify(p)); } catch { /* ignore */ }
   }, [posKey]);
 
-  const handleMouseDown = useCallback((e: React.MouseEvent) => {
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest("button")) return;
     dragging.current = true;
     dragOffset.current = { x: e.clientX - posRef.current.x, y: e.clientY - posRef.current.y };
-    (e.target as HTMLElement).style.cursor = "grabbing";
-  }, []);
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
 
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      if (!dragging.current) return;
-      const newPos = {
-        x: Math.max(0, e.clientX - dragOffset.current.x),
-        y: Math.max(0, e.clientY - dragOffset.current.y),
-      };
-      setPos(newPos);
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragging.current) return;
+    setPos(clamp(e.clientX - dragOffset.current.x, e.clientY - dragOffset.current.y));
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragging.current) return;
+    dragging.current = false;
+    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* 已被释放 */ }
+    savePos(posRef.current);
+  };
+
+  // 键盘用户也能移动（Tab 到标题栏，方向键 10px，Shift 40px）
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 40 : 10;
+    const map: Record<string, [number, number]> = {
+      ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step],
     };
-    const handleMouseUp = () => {
-      if (dragging.current) {
-        dragging.current = false;
-        document.body.style.cursor = "";
-        savePos(posRef.current);
-      }
-    };
-    window.addEventListener("mousemove", handleMouseMove);
-    window.addEventListener("mouseup", handleMouseUp);
-    return () => {
-      window.removeEventListener("mousemove", handleMouseMove);
-      window.removeEventListener("mouseup", handleMouseUp);
-    };
-  }, [savePos]);
+    const d = map[e.key];
+    if (!d) return;
+    e.preventDefault();
+    const next = clamp(posRef.current.x + d[0], posRef.current.y + d[1]);
+    setPos(next);
+    savePos(next);
+  };
 
   return (
     <div
+      ref={rootRef}
+      role="dialog"
+      aria-label="随手记"
       className="fixed z-[100] w-[280px] h-[200px] min-w-[180px] min-h-[120px] bg-canvas border border-hairline rounded-xl shadow-lg flex flex-col overflow-auto resize"
       style={{ left: pos.x, top: pos.y }}
     >
       {/* ── Title bar — drag handle ── */}
       <div
-        className="flex items-center justify-between px-3 py-2 bg-surface cursor-grab active:cursor-grabbing select-none shrink-0"
-        onMouseDown={handleMouseDown}
+        tabIndex={0}
+        role="button"
+        aria-label="随手记标题栏，拖动或方向键移动"
+        className="flex items-center justify-between px-3 py-2 bg-surface cursor-grab active:cursor-grabbing select-none shrink-0 touch-none focus-visible:outline-2 focus-visible:outline-blue focus-visible:-outline-offset-2"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onKeyDown={handleKeyDown}
       >
         <div className="flex items-center gap-1.5">
           <svg className="w-3.5 h-3.5 text-slate" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
@@ -88,6 +111,7 @@ export default function FloatingNote({ initialText, onSave, posKey, onClose }: F
         </div>
         <button
           onClick={onClose}
+          aria-label="关闭随手记"
           className="w-5 h-5 flex items-center justify-center rounded-full text-muted hover:text-ink hover:bg-surface transition-colors"
         >
           <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -100,6 +124,7 @@ export default function FloatingNote({ initialText, onSave, posKey, onClose }: F
       <textarea
         value={text}
         onChange={(e) => setText(e.target.value)}
+        aria-label="随手记内容"
         className="w-full flex-1 resize-none text-sm text-charcoal leading-relaxed bg-transparent p-3 outline-none min-h-[80px]"
       />
     </div>

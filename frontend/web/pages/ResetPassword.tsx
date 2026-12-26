@@ -37,8 +37,9 @@ export default function ResetPassword() {
     <div className="min-h-screen bg-surface flex items-center justify-center px-6">
       <div className="w-full max-w-sm">
         <h1 className="text-2xl font-bold text-ink text-center mb-1">
-          Resume<span className="text-blue"> Pro</span>
+          职树
         </h1>
+        <p className="text-[10px] font-semibold uppercase tracking-[.22em] text-muted text-center mb-5">Sprout</p>
         <p className="text-sm text-muted text-center mb-6">设置新密码</p>
 
         {done ? (

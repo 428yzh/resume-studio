@@ -1,53 +1,69 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { useSkillStore } from "@core/stores/skillStore";
-import { SearchIcon } from "@web/components/EmptyIcons";
-import { Trash, Check, X, PencilSimple } from "@phosphor-icons/react";
-import type { JDAnalysis } from "@core/models/jd";
-import type { Question } from "@core/models/quiz";
+import { useAuthStore } from "@core/stores/authStore";
+import { DEMO_JD, DEMO_JD_ANALYSES, DEMO_SKILLS } from "@core/demo/demoContent";
+import { useLoginPrompt } from "@web/hooks/useLoginPrompt";
+import { Trash, Check, X, PencilSimple, CaretDown } from "@phosphor-icons/react";
+import type { JDAnalysis, TechStackItem } from "@core/models/jd";
+import { normalizeSkillName, findSimilarSkill } from "@core/models/skill";
 import { api, notifyIfUnauthorized } from "@core/api/client";
-import { exportQuestionsToPDF } from "@core/services/pdfService";
 import AIErrorBox from "@web/components/AIErrorBox";
 import AppTour from "@web/components/AppTour";
+import ElapsedTime from "@web/components/ElapsedTime";
 import { isUnavailable, hasUnavailableField } from "@core/services/aiDegrade";
-import { cacheGetJSON, cacheSet, questionsCacheKey, hasQuestions } from "@core/services/localCache";
-import { useEntrance, entrance } from "@web/hooks/useEntrance";
+
+interface Insight {
+  title?: string;
+  content?: string;
+}
 
 interface AnalysisResult {
+  /** 五个固定维度：业务 / 团队 / 职级 / 薪资 / 产出（2026-10-24 起） */
+  insights?: Insight[];
+  /** 改版前的字段，只用来兜底老记录 */
   role_summary?: string;
   key_requirements?: string[];
   experience_years?: string;
   education?: string;
 }
 
-/** 点击技能名加载的内容：一路由易到难的面试题（不再是学习路径 —— 那部分和技能库重复） */
-interface SkillQuestions {
-  questions: { question: string; difficulty: string; answer_hint: string }[];
-}
-
-/** 与后端 app/api/skills.py::normalize_skill_name 同一规则（改一边就得改另一边）——
- *  用来判断技术栈里哪些已经在技能库里 */
-const normSkillName = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+/** Notion 风按钮（v2 设计语言：小圆角、无阴影、无胶囊） */
+const BTN_PRIMARY =
+  "inline-flex items-center gap-1.5 rounded-md bg-blue px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-blue/90 disabled:cursor-not-allowed disabled:opacity-40";
+const BTN_SECONDARY =
+  "inline-flex items-center gap-1.5 rounded-md bg-[#efefed] px-3 py-1.5 text-[13px] font-medium text-charcoal transition-colors hover:bg-[#e8e8e5] disabled:cursor-not-allowed disabled:opacity-40";
+const BTN_GHOST =
+  "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[13px] text-slate transition-colors hover:bg-[#efefed] hover:text-ink disabled:opacity-40";
 
 export default function JDAnalysis() {
-  const { currentAnalysis, analyses, loading, error, analyzeJD, fetchAnalyses, fetchAnalysis, skills, fetchSkills } = useSkillStore();
+  const {
+    currentAnalysis, analyses, loading, error, analyzeJD, fetchAnalyses, fetchAnalysis, skills, fetchSkills,
+    // 生成任务状态在 store 里：切页 / 返回后「正在生成」的提示还在
+    techQuestions, techQuestionsLoading, techQuestionsErrors, loadTechQuestions,
+    // 等待计时锚点：请求发出时刻记在 store，切页回来不归零
+    jdAnalyzeStartedAt, cancelAnalyzeJD, techQuestionsStartedAt,
+  } = useSkillStore();
   const navigate = useNavigate();
+  const user = useAuthStore((s) => s.user);
+  const { promptLogin, loginDialog } = useLoginPrompt();
   /** 勾选待批量导入的技术（键是技术名） */
   const [selectedTechs, setSelectedTechs] = useState<Set<string>>(new Set());
   const [importing, setImporting] = useState(false);
   const [importMsg, setImportMsg] = useState("");
-  /** 这份 JD 的专属题（出题时勾了它、题落 jd_analysis_id 的那些） */
-  const [jdQuestions, setJdQuestions] = useState<Question[]>([]);
+  /** 勾选的项里有相似技能时，先让用户确认一次再导（相似 ≠ 同名，不替用户合并） */
+  const [similarConfirm, setSimilarConfirm] = useState<{ name: string; existing: string }[] | null>(null);
 
   const [jdText, setJdText] = useState("");
   const [company, setCompany] = useState("");
   const [position, setPosition] = useState("");
-  const [showInput, setShowInput] = useState(false);
-  const [skillQuestions, setSkillQuestions] = useState<Record<string, SkillQuestions>>({});
-  const [questionsErrors, setQuestionsErrors] = useState<Record<string, string>>({});
-  const [loadingQuestions, setLoadingQuestions] = useState<string | null>(null);
+  /** 输入态：进页面先给编辑器 + 左侧历史，而不是直接甩一份结果 */
+  const [showInput, setShowInput] = useState(true);
   const [activeTech, setActiveTech] = useState<string | null>(null);
-  /** 这次真的分析出结果了吗 —— 弹一次 JD 结果页引导的开关（历史切换 / 深链展示不置它） */
+  const [historyOpen, setHistoryOpen] = useState(false);
+
+  /** 图片 OCR 的等待锚点：不走 store（离开页面请求就没了，没必要伪装后台） */
+  const [imageStartedAt, setImageStartedAt] = useState<number | null>(null);
   const [justAnalyzed, setJustAnalyzed] = useState(false);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
@@ -58,11 +74,34 @@ export default function JDAnalysis() {
   const [inputMode, setInputMode] = useState<"text" | "image">("text");
   const [selectedImages, setSelectedImages] = useState<File[]>([]);
   const [imagePreviews, setImagePreviews] = useState<string[]>([]);
-  const [imageLoading, setImageLoading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const { mounted } = useEntrance();
+
+  const waiting = jdAnalyzeStartedAt !== null || imageStartedAt !== null;
+  const view: "loading" | "input" | "result" = waiting
+    ? "loading"
+    : showInput || !currentAnalysis
+      ? "input"
+      : "result";
 
   useEffect(() => {
+    if (!user) {
+      // 游客：看示例 JD，不发请求（分析 / 导入 / 出题都走登录提示）
+      useSkillStore.setState({
+        analyses: DEMO_JD_ANALYSES,
+        currentAnalysis: DEMO_JD,
+        skills: DEMO_SKILLS,
+        loading: false,
+        error: null,
+      });
+      return;
+    }
+    // 登录后清掉示例：负 id 的 currentAnalysis 会被当成真实详情
+    if (useSkillStore.getState().currentAnalysis?.id === DEMO_JD.id) {
+      useSkillStore.setState({ currentAnalysis: null });
+    }
+    if (useSkillStore.getState().skills.some((s) => s.id < 0)) {
+      useSkillStore.setState({ skills: [] });
+    }
     fetchAnalyses();
     fetchSkills();  // 「已导入」按技能库实际列表判定，不是进页面点过几次
 
@@ -87,37 +126,56 @@ export default function JDAnalysis() {
         btn?.click();
       }, 100);
     }
-  }, []);
+  }, [user, fetchAnalyses, fetchSkills, fetchAnalysis]);
 
-  // Auto-select first analysis when list loads
-  useEffect(() => {
-    if (analyses.length > 0 && !currentAnalysis) {
-      fetchAnalysis(analyses[0].id);
-    }
-  }, [analyses.length]);
-
-  // JD 专属题：切分析记录就重拉。直接从接口拿而不是塞 store —— 只有这个页面用
   const analysisId = currentAnalysis?.id;
   useEffect(() => {
     // 换了一份 JD，之前的勾选和导入提示就不再对应它了
     setSelectedTechs(new Set());
     setImportMsg("");
-    if (!analysisId) {
-      setJdQuestions([]);
-      return;
-    }
-    let alive = true;
-    api.get<Question[]>(`/api/questions?jd_analysis_id=${analysisId}`)
-      .then((qs) => { if (alive) setJdQuestions(qs); })
-      .catch(() => { if (alive) setJdQuestions([]); });
-    return () => { alive = false; };
+    setSimilarConfirm(null);
+    setActiveTech(null);
   }, [analysisId]);
 
   const handleAnalyze = async () => {
+    if (!user) return promptLogin();
     if (!jdText.trim()) return;
-    const result = await analyzeJD(jdText, company, position);
-    // 只有「这次真的分析成功」才弹结果页导览：降级壳不算（analyzeJD 失败会 throw，throw 自然不弹）
-    if (result && !hasUnavailableField(result)) setJustAnalyzed(true);
+    try {
+      const result = await analyzeJD(jdText, company, position);
+      setShowInput(false);
+      // 只有「这次真的分析成功」才弹结果页导览：降级壳不算
+      if (result && !hasUnavailableField(result)) setJustAnalyzed(true);
+    } catch {
+      // 失败 / 取消：错误与等待态都在 store 里收掉了，留在输入态即可（文本还在）
+    }
+  };
+
+  const handleCancelAnalyze = () => {
+    cancelAnalyzeJD();
+    setShowInput(true);
+  };
+
+  /** 回到输入态：清空是为「分析新的 JD」，预填是「重新分析」 */
+  const openInput = (prefill?: JDAnalysis) => {
+    if (prefill) {
+      setJdText(prefill.jd_text || "");
+      setCompany(prefill.company || "");
+      setPosition(prefill.position || "");
+    } else {
+      setJdText("");
+      setCompany("");
+      setPosition("");
+    }
+    useSkillStore.setState({ error: null });
+    setHistoryOpen(false);
+    setShowInput(true);
+  };
+
+  const openAnalysis = (id: number) => {
+    if (!user) return promptLogin();
+    setHistoryOpen(false);
+    setShowInput(false);
+    void fetchAnalysis(id);
   };
 
   const addImages = (files: FileList | File[]) => {
@@ -144,8 +202,9 @@ export default function JDAnalysis() {
   };
 
   const handleAnalyzeImage = async () => {
-    if (selectedImages.length === 0) return;
-    setImageLoading(true);
+    if (!user) return promptLogin();
+    if (selectedImages.length === 0 || imageStartedAt !== null) return;
+    setImageStartedAt(Date.now());
     try {
       const formData = new FormData();
       selectedImages.forEach((f) => formData.append("file", f));
@@ -163,12 +222,15 @@ export default function JDAnalysis() {
       }
       const result = await resp.json();
       useSkillStore.setState({ currentAnalysis: result });
+      setShowInput(false);
+      setSelectedImages([]);
+      setImagePreviews([]);
       if (!hasUnavailableField(result)) setJustAnalyzed(true);
       await fetchAnalyses();
     } catch (e) {
       alert((e as Error).message);
     } finally {
-      setImageLoading(false);
+      setImageStartedAt(null);
     }
   };
 
@@ -197,53 +259,29 @@ export default function JDAnalysis() {
   }, [inputMode, handlePaste]);
 
   const handleLoadQuestions = async (techName: string, category: string, requiredLevel: string = "了解") => {
-    // 已有内容（内存或服务端缓存）直接展开，不再调 AI（空题列表不算已加载）
-    const cached = skillQuestions[techName]
-      ?? await cacheGetJSON<SkillQuestions>(questionsCacheKey(techName, requiredLevel));
-    if (cached && hasQuestions(cached) && !hasUnavailableField(cached)) {
-      if (!skillQuestions[techName]) setSkillQuestions((prev) => ({ ...prev, [techName]: cached }));
+    if (!user) return promptLogin(); // 缓存也走服务端，游客不能读
+    if (techQuestionsLoading[techName]) return; // 生成中重复点不重复发请求
+    if (techQuestions[techName]?.questions.length) {
       setActiveTech(activeTech === techName ? null : techName);
       return;
     }
-    setLoadingQuestions(techName);
     setActiveTech(techName);
-    setQuestionsErrors((prev) => { const n = { ...prev }; delete n[techName]; return n; });
-    try {
-      const resp = await fetch("/api/ai/skill-questions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tech_name: techName, category, required_level: requiredLevel }),
-      });
-      notifyIfUnauthorized(resp);
-      if (resp.ok) {
-        const data = await resp.json();
-        // 降级内容不当作已加载：显示内联错误 + 重试，避免「重新生成」死按钮
-        if (hasUnavailableField(data)) {
-          setQuestionsErrors((prev) => ({ ...prev, [techName]: "AI 服务暂不可用，请稍后再试" }));
-        } else if (!hasQuestions(data)) {
-          // 空结果不当已加载：进错误框带重试，也不写缓存（写进去就再也调不出 AI 了）
-          setQuestionsErrors((prev) => ({ ...prev, [techName]: "没生成出题目，请重试" }));
-        } else {
-          setSkillQuestions((prev) => ({ ...prev, [techName]: data }));
-          void cacheSet(questionsCacheKey(techName, requiredLevel), JSON.stringify(data));
-        }
-      } else {
-        setQuestionsErrors((prev) => ({ ...prev, [techName]: "加载失败，请稍后重试" }));
-      }
-    } catch {
-      setQuestionsErrors((prev) => ({ ...prev, [techName]: "加载失败，请稍后重试" }));
-    } finally {
-      setLoadingQuestions(null);
-    }
+    await loadTechQuestions(techName, category, requiredLevel);
   };
 
   const analysisResult: AnalysisResult | null = currentAnalysis
     ? (currentAnalysis.analysis_result as AnalysisResult)
     : null;
+  const insights = (Array.isArray(analysisResult?.insights) ? analysisResult.insights : []).filter(
+    (i): i is { title: string; content: string } =>
+      Boolean(i?.title?.trim() && i?.content?.trim() && !isUnavailable(i.content))
+  );
 
-  const importedNames = new Set(skills.map((s) => normSkillName(s.name)));
+  const skillNames = skills.map((s) => s.name);
+  const importedNames = new Set(skillNames.map(normalizeSkillName));
   /** 能勾的只有还没导入的（已导入的行复选框是禁用+选中态，只是保持左对齐） */
-  const importable = (currentAnalysis?.tech_stack ?? []).filter((t) => !importedNames.has(normSkillName(t.name)));
+  const importable = (currentAnalysis?.tech_stack ?? []).filter((t) => !importedNames.has(normalizeSkillName(t.name)));
+  const importedCount = (currentAnalysis?.tech_stack.length ?? 0) - importable.length;
   const allSelected = importable.length > 0 && importable.every((t) => selectedTechs.has(t.name));
 
   const toggleTech = (name: string) => {
@@ -255,10 +293,8 @@ export default function JDAnalysis() {
     });
   };
 
-  const handleBulkImport = async () => {
-    if (!currentAnalysis) return;
-    const toImport = currentAnalysis.tech_stack.filter((t) => selectedTechs.has(t.name));
-    if (toImport.length === 0) return;
+  const doBulkImport = async (toImport: TechStackItem[]) => {
+    if (!currentAnalysis || toImport.length === 0 || importing) return;
     setImporting(true);
     setImportMsg("");
     try {
@@ -280,12 +316,31 @@ export default function JDAnalysis() {
     }
   };
 
+  /** 相似（React vs React.js）不自动合并：先确认，避免静默建出两条像同一个技术的技能 */
+  const requestImport = async (toImport: TechStackItem[]) => {
+    if (!user) return promptLogin();
+    if (toImport.length === 0) return;
+    const similar = toImport
+      .map((t) => ({ name: t.name, existing: findSimilarSkill(t.name, skillNames) }))
+      .filter((x): x is { name: string; existing: string } => Boolean(x.existing));
+    if (similar.length > 0) {
+      setSelectedTechs(new Set(toImport.map((t) => t.name)));
+      setSimilarConfirm(similar);
+      return;
+    }
+    await doBulkImport(toImport);
+  };
+
+  const handleBulkImport = () => {
+    if (!currentAnalysis) return;
+    void requestImport(currentAnalysis.tech_stack.filter((t) => selectedTechs.has(t.name)));
+  };
 
   const getCategoryColor = (category: string) => {
     switch (category) {
-      case "前端": return "bg-blue-light text-blue";
-      case "后端": return "bg-green/10 text-green";
-      case "数据库": return "bg-amber/10 text-amber";
+      case "前端": return "bg-[#e9eefc] text-[#2f56c7]";
+      case "后端": return "bg-green-light text-green";
+      case "数据库": return "bg-amber-light text-amber";
       default: return "bg-surface text-slate";
     }
   };
@@ -293,7 +348,7 @@ export default function JDAnalysis() {
   const getLevelColor = (level: string) => {
     switch (level) {
       case "精通": return "text-green";
-      case "熟悉": return "text-blue";
+      case "熟悉": return "text-charcoal";
       default: return "text-muted";
     }
   };
@@ -308,555 +363,660 @@ export default function JDAnalysis() {
 
   const getDifficultyColor = (difficulty: string) => {
     switch (difficulty) {
-      case "easy": return "bg-green/10 text-green";
-      case "hard": return "bg-red/10 text-red";
-      default: return "bg-amber/10 text-amber";
+      case "easy": return "bg-green-light text-green";
+      case "hard": return "bg-red-light text-red";
+      default: return "bg-amber-light text-amber";
     }
   };
 
-  return (
-    <div>
-      {/* Header */}
-      <div className="flex items-center justify-between mb-6 animate-fade-in">
-        <div>
-          <h2 className="text-2xl font-bold text-ink">JD 分析</h2>
-          <p className="text-sm text-slate mt-1">粘贴职位描述，AI 自动分析技术栈并生成面试题</p>
-        </div>
+  const analysisLabel = (a: { company: string; position: string; title: string; id: number }) =>
+    [a.company, a.position].filter(Boolean).join(" · ") || a.title || `分析 #${a.id}`;
+
+  /* ── 输入态：左侧历史常驻，右侧编辑器 ─────────────────── */
+  const renderInput = () => (
+    <div className="page-shell">
+      <div>
+        <div className="text-[12px] text-muted">工作区 / JD 分析</div>
+        <h1 className="mt-1.5 text-[26px] font-semibold leading-[1.15] tracking-[-.01em] text-ink">JD 分析</h1>
+        <div className="mt-[7px] text-[13px] text-muted">粘贴职位描述，或导入图片 / BOSS 职位链接</div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
-        {/* Input column */}
-        <div className="lg:col-span-2 space-y-4">
-          {/* History list — always visible */}
-          <div data-tour="jd-history" className="bg-canvas rounded-xl border border-hairline p-5 transition-all duration-200 hover:border-blue/20" style={entrance(mounted, 0.05)}>
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="font-semibold text-sm text-ink">分析历史</h3>
-              <button
-                onClick={() => setShowInput(!showInput)}
-                className="bg-blue text-white rounded-full px-3 py-1.5 text-xs font-semibold hover:bg-blue/90 active:scale-95 transition-all"
-              >
-                {showInput ? "收起输入" : "+ 新建分析"}
-              </button>
-            </div>
-            {analyses.length === 0 ? (
-              <p className="text-sm text-muted text-center py-6">暂无分析记录</p>
-            ) : (
-              <div className="space-y-2">
-                {analyses.map((a, ai) => (
-                  <div key={a.id} className="group flex items-center gap-1" style={{ opacity: 0, animation: `fade-in 0.3s ease-out ${0.1 + 0.04 * ai}s forwards` }}>
-                    {renamingId === a.id ? (
-                      <div className="flex-1 flex items-center gap-1 px-1">
-                        <input
-                          value={renameText}
-                          onChange={(e) => setRenameText(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              useSkillStore.getState().updateAnalysis(a.id, { title: renameText });
-                              setRenamingId(null);
-                            }
-                            if (e.key === "Escape") setRenamingId(null);
-                          }}
-                          className="flex-1 border border-hairline rounded-md px-2 py-1.5 text-sm outline-none focus:border-blue/50 transition-colors"
-                          autoFocus
-                          placeholder={a.title || a.position || "名称"}
-                        />
-                        <button
-                          onClick={() => {
-                            useSkillStore.getState().updateAnalysis(a.id, { title: renameText });
+      <div className="mt-6 grid grid-cols-1 items-start gap-6 min-[980px]:grid-cols-[192px_minmax(0,1fr)] min-[1180px]:grid-cols-[224px_minmax(0,1fr)] min-[1180px]:gap-12">
+        {/* 历史轨道：用户进来先看到「有哪些」，不是一堵空输入框；手机上排到编辑器后面 */}
+        <div className="order-2 min-[980px]:order-none">
+          <div className="flex items-baseline gap-2 px-2 pb-2 text-xs font-medium text-muted">
+            最近分析
+            {analyses.length > 0 && <span className="text-[11px] font-normal">{analyses.length}</span>}
+          </div>
+          {analyses.length === 0 ? (
+            <p className="px-2 text-xs text-muted">还没有分析记录</p>
+          ) : (
+            <div className="space-y-0.5">
+              {analyses.map((a) => (
+                <div key={a.id} className="group flex items-center rounded-md hover:bg-surface">
+                  {renamingId === a.id ? (
+                    <div className="flex w-full items-center gap-1 px-1 py-1">
+                      <input
+                        value={renameText}
+                        onChange={(e) => setRenameText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            void useSkillStore.getState().updateAnalysis(a.id, { title: renameText });
                             setRenamingId(null);
-                          }}
-                          className="w-7 h-7 flex items-center justify-center rounded-md text-green hover:bg-green/5 transition-colors"
-                          title="保存"
-                        >
-                          <Check size={13} />
-                        </button>
-                        <button
-                          onClick={() => setRenamingId(null)}
-                          className="w-7 h-7 flex items-center justify-center rounded-md text-slate hover:text-ink hover:bg-surface transition-colors"
-                          title="取消"
-                        >
-                          <X size={13} />
-                        </button>
-                      </div>
-                    ) : (
-                      <>
-                        <button
-                          onClick={() => fetchAnalysis(a.id)}
-                          className="flex-1 text-left px-3 py-2.5 rounded-lg hover:bg-surface transition-colors text-sm"
-                        >
-                          <div className="font-medium text-charcoal">{a.company || a.title || a.position || `分析 #${a.id}`}</div>
-                          <div className="text-xs text-muted">{new Date(a.created_at).toLocaleDateString("zh-CN")}</div>
-                        </button>
+                          }
+                          if (e.key === "Escape") setRenamingId(null);
+                        }}
+                        className="min-w-0 flex-1 rounded border border-hairline px-1.5 py-1 text-xs text-ink outline-none focus:border-blue"
+                        autoFocus
+                        placeholder={analysisLabel(a)}
+                      />
+                      <button
+                        onClick={() => {
+                          void useSkillStore.getState().updateAnalysis(a.id, { title: renameText });
+                          setRenamingId(null);
+                        }}
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-green hover:bg-surface"
+                        title="保存"
+                      >
+                        <Check size={12} />
+                      </button>
+                      <button
+                        onClick={() => setRenamingId(null)}
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate hover:bg-surface"
+                        title="取消"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <button onClick={() => openAnalysis(a.id)} className="min-w-0 flex-1 px-2 py-1.5 text-left">
+                        <div className="truncate text-[13.5px] font-medium leading-[1.45] text-ink">{analysisLabel(a)}</div>
+                        <div className="mt-0.5 text-[11.5px] text-muted">
+                          {new Date(a.created_at).toLocaleDateString("zh-CN")}
+                        </div>
+                      </button>
+                      <div className="flex shrink-0 items-center pr-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
                         <button
                           onClick={() => {
+                            if (!user) return promptLogin();
                             setRenamingId(a.id);
-                            setRenameText(a.company || a.title || a.position || `分析 #${a.id}`);
+                            setRenameText(analysisLabel(a));
                           }}
-                          className="w-7 h-7 flex items-center justify-center rounded-md text-muted opacity-0 group-hover:opacity-100 hover:text-blue hover:bg-blue/5 transition-all"
+                          className="flex h-6 w-6 items-center justify-center rounded text-muted hover:bg-[#efefed] hover:text-ink"
                           title="重命名"
                         >
-                          <PencilSimple size={13} />
+                          <PencilSimple size={12} />
                         </button>
                         {confirmDeleteId === a.id ? (
-                          <div className="flex items-center gap-0.5 pr-1">
+                          <>
                             <button
                               onClick={async () => {
                                 try {
                                   await useSkillStore.getState().deleteAnalysis(a.id);
-                                } catch { /* ignore */ }
+                                } catch { /* 错误已进 store */ }
                                 setConfirmDeleteId(null);
                               }}
-                              className="w-7 h-7 flex items-center justify-center rounded-md text-red hover:bg-red/5 transition-colors"
+                              className="flex h-6 w-6 items-center justify-center rounded text-red hover:bg-red-light"
                               title="确认删除"
                             >
-                              <Check size={13} />
+                              <Check size={12} />
                             </button>
                             <button
                               onClick={() => setConfirmDeleteId(null)}
-                              className="w-7 h-7 flex items-center justify-center rounded-md text-slate hover:text-ink hover:bg-surface transition-colors"
+                              className="flex h-6 w-6 items-center justify-center rounded text-slate hover:bg-[#efefed]"
                               title="取消"
                             >
-                              <X size={13} />
+                              <X size={12} />
                             </button>
-                          </div>
+                          </>
                         ) : (
                           <button
-                            onClick={() => setConfirmDeleteId(a.id)}
-                            className="w-7 h-7 flex items-center justify-center rounded-md text-muted opacity-0 group-hover:opacity-100 hover:text-red hover:bg-red/5 transition-all"
+                            onClick={() => (user ? setConfirmDeleteId(a.id) : promptLogin())}
+                            className="flex h-6 w-6 items-center justify-center rounded text-muted hover:bg-red-light hover:text-red"
                             title="删除"
                           >
-                            <Trash size={13} />
+                            <Trash size={12} />
                           </button>
                         )}
-                      </>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Input form — collapsible */}
-          {showInput && (
-            <div className="bg-canvas rounded-xl border border-hairline p-5 transition-all duration-200 hover:border-blue/20" style={entrance(mounted, 0.1)}>
-              <h3 className="font-semibold text-sm text-ink mb-4">输入职位描述</h3>
-
-              {/* Mode toggle */}
-              <div className="flex items-center gap-2 mb-4 bg-surface rounded-full p-0.5 w-fit">
-                <button
-                  onClick={() => setInputMode("text")}
-                  className={`rounded-full px-4 py-1.5 text-xs font-medium transition-colors ${
-                    inputMode === "text" ? "bg-canvas text-ink shadow-sm" : "text-slate hover:text-ink"
-                  }`}
-                >
-                  文本输入
-                </button>
-                <button
-                  onClick={() => setInputMode("image")}
-                  className={`rounded-full px-4 py-1.5 text-xs font-medium transition-colors ${
-                    inputMode === "image" ? "bg-canvas text-ink shadow-sm" : "text-slate hover:text-ink"
-                  }`}
-                >
-                  图片上传
-                </button>
-              </div>
-
-              {inputMode === "text" ? (
-                <div className="space-y-3">
-                  <div className="grid grid-cols-2 gap-3">
-                    <input
-                      value={company}
-                      onChange={(e) => setCompany(e.target.value)}
-                      placeholder="公司名称（选填）"
-                      className="border border-hairline rounded-lg px-3 py-2 text-sm outline-none focus:border-blue transition-colors"
-                    />
-                    <input
-                      value={position}
-                      onChange={(e) => setPosition(e.target.value)}
-                      placeholder="职位名称（选填）"
-                      className="border border-hairline rounded-lg px-3 py-2 text-sm outline-none focus:border-blue transition-colors"
-                    />
-                  </div>
-                  <textarea
-                    value={jdText}
-                    onChange={(e) => setJdText(e.target.value)}
-                    placeholder="在此粘贴职位描述（JD）..."
-                    className="w-full border border-hairline rounded-lg px-3 py-2 text-sm resize-y min-h-[300px] outline-none focus:border-blue transition-colors"
-                  />
-                  <button
-                    data-auto-analyze
-                    onClick={handleAnalyze}
-                    disabled={!jdText.trim() || loading}
-                    className="w-full bg-blue text-white rounded-full px-5 py-2 font-semibold text-sm hover:bg-blue/90 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed transition-all"
-                  >
-                    {loading ? "分析中..." : "开始分析"}
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  <div className="grid grid-cols-2 gap-3">
-                    <input
-                      value={company}
-                      onChange={(e) => setCompany(e.target.value)}
-                      placeholder="公司名称（选填）"
-                      className="border border-hairline rounded-lg px-3 py-2 text-sm outline-none focus:border-blue transition-colors"
-                    />
-                    <input
-                      value={position}
-                      onChange={(e) => setPosition(e.target.value)}
-                      placeholder="职位名称（选填）"
-                      className="border border-hairline rounded-lg px-3 py-2 text-sm outline-none focus:border-blue transition-colors"
-                    />
-                  </div>
-
-                  {/* Upload area */}
-                  <div className="border-2 border-dashed border-hairline rounded-xl p-5 transition-colors hover:border-blue/30 hover:bg-blue/[0.02]">
-                    {imagePreviews.length > 0 ? (
-                      <div className="space-y-3">
-                        {/* Thumbnail gallery */}
-                        <div className="flex flex-wrap gap-3">
-                          {imagePreviews.map((src, i) => (
-                            <div key={i} className="relative group">
-                              <img
-                                src={src}
-                                alt={`JD 截图 ${i + 1}`}
-                                className="w-28 h-28 object-cover rounded-lg border border-hairline"
-                              />
-                              <button
-                                onClick={() => removeImage(i)}
-                                className="absolute -top-2 -right-2 w-5 h-5 bg-red text-white rounded-full flex items-center justify-center text-xs opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red/80"
-                              >
-                                ✕
-                              </button>
-                            </div>
-                          ))}
-                          {/* Add more button */}
-                          <button
-                            onClick={() => fileInputRef.current?.click()}
-                            className="w-28 h-28 border-2 border-dashed border-hairline rounded-lg flex flex-col items-center justify-center gap-1 text-muted hover:text-blue hover:border-blue/40 transition-colors"
-                          >
-                            <span className="text-lg font-light">+</span>
-                            <span className="text-xs">添加</span>
-                          </button>
-                        </div>
-                        <p className="text-xs text-muted">
-                          已选择 {selectedImages.length} 张图片 · 可继续 Ctrl+V 粘贴
-                        </p>
                       </div>
-                    ) : (
-                      <div
-                        onClick={() => fileInputRef.current?.click()}
-                        className="cursor-pointer text-center py-8 space-y-3"
-                      >
-                        <div className="w-12 h-12 bg-surface rounded-full flex items-center justify-center mx-auto">
-                          <svg className="w-6 h-6 text-muted" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                          </svg>
-                        </div>
-                        <p className="text-sm text-slate font-medium">点击上传 JD 截图</p>
-                        <p className="text-xs text-muted">支持 PNG、JPG，最大 10MB，支持 Ctrl+V 粘贴</p>
-                      </div>
-                    )}
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="image/*"
-                      multiple
-                      onChange={handleImageSelect}
-                      className="hidden"
-                    />
-                  </div>
-
-                  <button
-                    onClick={handleAnalyzeImage}
-                    disabled={selectedImages.length === 0 || imageLoading}
-                    className="w-full bg-blue text-white rounded-full px-5 py-2 font-semibold text-sm hover:bg-blue/90 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed transition-all"
-                  >
-                    {imageLoading ? "OCR 识别中..." : "开始分析"}
-                  </button>
+                    </>
+                  )}
                 </div>
-              )}
+              ))}
             </div>
           )}
         </div>
 
-        {/* Results column */}
-        <div className="lg:col-span-3 space-y-4">
-          {!currentAnalysis && !loading && !error && (
-            <div className="bg-canvas rounded-xl border border-hairline p-12 text-center transition-all duration-300" style={entrance(mounted, 0.15)}>
-              <SearchIcon className="w-12 h-12 mx-auto mb-4 transition-transform duration-300 hover:scale-110" />
-              <h3 className="text-lg font-semibold text-ink mb-2">等待分析</h3>
-              <p className="text-sm text-slate">在左侧粘贴职位描述，点击"开始分析"</p>
+        {/* 编辑器 */}
+        <div className="max-w-[760px] min-w-0">
+          <div className="flex gap-4">
+            <div className="min-w-0 flex-1">
+              <label className="mb-1 block text-xs text-muted">公司名称</label>
+              <input
+                value={company}
+                onChange={(e) => setCompany(e.target.value)}
+                placeholder="如：字节跳动"
+                className="w-full rounded-md border border-hairline bg-canvas px-2.5 py-[7px] text-sm text-ink outline-none focus:border-blue focus:ring-2 focus:ring-blue/10"
+              />
             </div>
-          )}
-
-          {!currentAnalysis && !loading && error && (
-            <div className="bg-red/5 border border-red/20 rounded-xl p-5 text-center">
-              <h3 className="text-sm font-semibold text-red mb-1">分析失败</h3>
-              <p className="text-sm text-slate">{error}</p>
-              <button
-                onClick={() => setShowInput(true)}
-                className="mt-3 text-sm text-blue hover:underline"
-              >
-                修改后重新分析
-              </button>
+            <div className="min-w-0 flex-1">
+              <label className="mb-1 block text-xs text-muted">职位名称</label>
+              <input
+                value={position}
+                onChange={(e) => setPosition(e.target.value)}
+                placeholder="如：前端工程师"
+                className="w-full rounded-md border border-hairline bg-canvas px-2.5 py-[7px] text-sm text-ink outline-none focus:border-blue focus:ring-2 focus:ring-blue/10"
+              />
             </div>
-          )}
+          </div>
 
-          {loading && !currentAnalysis && (
-            <div className="space-y-4 animate-pulse">
-              <div className="bg-canvas rounded-xl border border-hairline p-5">
-                <div className="h-4 bg-surface rounded w-1/4 mb-3" />
-                <div className="h-3 bg-surface rounded w-3/4 mb-2" />
-                <div className="h-3 bg-surface rounded w-1/2" />
+          <div className="mt-4 flex gap-4 text-[13px]">
+            <button
+              onClick={() => setInputMode("text")}
+              className={`border-b-2 pb-1 transition-colors ${
+                inputMode === "text" ? "border-ink font-medium text-ink" : "border-transparent text-slate hover:text-ink"
+              }`}
+            >
+              文本输入
+            </button>
+            <button
+              onClick={() => setInputMode("image")}
+              className={`border-b-2 pb-1 transition-colors ${
+                inputMode === "image" ? "border-ink font-medium text-ink" : "border-transparent text-slate hover:text-ink"
+              }`}
+            >
+              图片上传
+            </button>
+          </div>
+
+          {inputMode === "text" ? (
+            <div className="mt-3">
+              <textarea
+                value={jdText}
+                onChange={(e) => setJdText(e.target.value)}
+                placeholder="在此粘贴职位描述（JD）…"
+                className="min-h-[340px] w-full resize-y rounded-lg border border-hairline bg-canvas px-4 py-4 text-sm leading-[1.75] text-ink outline-none placeholder:text-muted focus:border-[#d4d4d0]"
+              />
+              <div className="mt-3 flex items-center gap-2">
+                <button
+                  data-auto-analyze
+                  onClick={handleAnalyze}
+                  disabled={!jdText.trim() || loading}
+                  className={BTN_PRIMARY}
+                >
+                  分析 JD
+                </button>
+                <button
+                  onClick={() => { setJdText(""); setCompany(""); setPosition(""); }}
+                  disabled={!jdText && !company && !position}
+                  className={BTN_GHOST}
+                >
+                  清空
+                </button>
+                <span className="ml-auto text-xs text-muted">支持 Ctrl+V 直接粘贴截图</span>
               </div>
-              <div className="bg-canvas rounded-xl border border-hairline p-5">
-                <div className="h-4 bg-surface rounded w-1/5 mb-4" />
-                <div className="space-y-2">
-                  {[1, 2, 3].map((i) => (
-                    <div key={i} className="h-10 bg-surface rounded-lg" />
-                  ))}
-                </div>
-              </div>
-              <p className="text-xs text-muted text-center">AI 正在分析职位描述，请稍候...</p>
             </div>
-          )}
-
-          {currentAnalysis && (
-            <>
-              {hasUnavailableField(currentAnalysis) && (
-                <AIErrorBox
-                  message="AI 服务暂不可用，请稍后再试"
-                  onRetry={jdText.trim() ? handleAnalyze : undefined}
-                  retryLabel="重新分析"
-                />
-              )}
-              {/* Analysis summary */}
-              <div className="bg-canvas rounded-xl border border-hairline p-5 transition-all duration-200 hover:border-blue/20" style={entrance(mounted, 0.1)}>
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="font-semibold text-sm text-ink">职位概述</h3>
-                  <div className="flex items-center gap-2">
-                    {currentAnalysis.job_url && (
-                      <span className="text-xs bg-green/10 text-green rounded-full px-2.5 py-0.5 flex items-center gap-1">
-                        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" /></svg>
-                        来自 BOSS直聘
-                      </span>
-                    )}
-                    {analysisResult?.experience_years && (
-                      <span className="text-xs bg-surface text-muted rounded-full px-2.5 py-0.5">
-                        {analysisResult.experience_years}
-                      </span>
-                    )}
-                    {analysisResult?.education && (
-                      <span className="text-xs bg-surface text-muted rounded-full px-2.5 py-0.5">
-                        {analysisResult.education}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <p className="text-sm text-slate leading-relaxed">
-                  {analysisResult?.role_summary && !isUnavailable(analysisResult.role_summary)
-                    ? analysisResult.role_summary
-                    : "AI 未能生成职位概述，请重新分析。"}
-                </p>
-              </div>
-
-              {/* Tech stack */}
-              <div className="bg-canvas rounded-xl border border-hairline p-5 transition-all duration-200 hover:border-blue/20" style={entrance(mounted, 0.15)}>
-                <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
-                  <h3 className="font-semibold text-sm text-ink">技术栈分析</h3>
-                  {currentAnalysis.tech_stack.length > 0 && (
-                    <div data-tour="jd-import" className="flex items-center gap-3">
-                      <label className="flex items-center gap-1.5 text-xs text-slate cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={allSelected}
-                          disabled={importable.length === 0}
-                          onChange={() => setSelectedTechs(allSelected ? new Set() : new Set(importable.map((t) => t.name)))}
-                          className="accent-blue disabled:opacity-40"
-                        />
-                        全选
-                      </label>
+          ) : (
+            <div className="mt-3">
+              <div className="rounded-lg border border-dashed border-hairline p-5 transition-colors hover:border-[#d4d4d0]">
+                {imagePreviews.length > 0 ? (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap gap-3">
+                      {imagePreviews.map((src, i) => (
+                        <div key={i} className="group relative">
+                          <img
+                            src={src}
+                            alt={`JD 截图 ${i + 1}`}
+                            className="h-28 w-28 rounded-md border border-hairline object-cover"
+                          />
+                          <button
+                            onClick={() => removeImage(i)}
+                            className="absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-red text-xs text-white opacity-0 transition-opacity group-hover:opacity-100"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
                       <button
-                        onClick={handleBulkImport}
-                        disabled={selectedTechs.size === 0 || importing}
-                        className="bg-blue text-white rounded-full px-3 py-1.5 text-xs font-semibold hover:bg-blue/90 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="flex h-28 w-28 flex-col items-center justify-center gap-1 rounded-md border-2 border-dashed border-hairline text-muted transition-colors hover:border-blue/40 hover:text-blue"
                       >
-                        {importing ? "导入中..." : `导入选中 (${selectedTechs.size})`}
+                        <span className="text-lg font-light">+</span>
+                        <span className="text-xs">添加</span>
                       </button>
                     </div>
-                  )}
-                </div>
-                {importMsg && <p className="text-xs text-slate mb-3">{importMsg}</p>}
-                {currentAnalysis.tech_stack.length > 0 ? (
-                  <div data-tour="jd-tech-list" className="space-y-1">
-                    {currentAnalysis.tech_stack.map((tech, i) => {
-                      const imported = importedNames.has(normSkillName(tech.name));
-                      return (
-                      <div key={i} style={{ opacity: 0, animation: `fade-in 0.3s ease-out ${0.2 + 0.05 * i}s forwards` }}>
-                        <div className="flex items-center justify-between px-3 py-2.5 rounded-lg hover:bg-surface/80 hover:translate-x-0.5 transition-all duration-200">
-                          <div className="flex items-center gap-2 min-w-0 flex-1">
-                            <input
-                              type="checkbox"
-                              checked={imported || selectedTechs.has(tech.name)}
-                              disabled={imported}
-                              onChange={() => toggleTech(tech.name)}
-                              className="accent-blue shrink-0 disabled:opacity-40"
-                              title={imported ? "已在技能库" : "勾选后可批量导入技能库"}
-                            />
-                            <button
-                              onClick={() => handleLoadQuestions(tech.name, tech.category, tech.required_level)}
-                              className="flex items-center gap-2 min-w-0 text-left"
-                            >
-                              <span className="font-medium text-sm text-charcoal">{tech.name}</span>
-                              <span className={`text-xs rounded-full px-2 py-0.5 ${getCategoryColor(tech.category)}`}>
-                                {tech.category}
-                              </span>
-                              <span className={`text-xs ${getLevelColor(tech.required_level)}`}>
-                                {tech.required_level}
-                              </span>
-                            </button>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            {imported && <span className="text-xs text-green font-medium">已导入</span>}
-                            {skillQuestions[tech.name] && (
-                              <span className="text-xs text-muted">已加载</span>
-                            )}
-                            {loadingQuestions === tech.name && (
-                              <span className="text-xs text-blue">加载中...</span>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* 由易到难的面试题（服务端已按难度排好序） */}
-                        {activeTech === tech.name && (
-                          <div className="ml-4 pl-4 border-l-2 border-blue/20 space-y-4 pb-3 pt-2">
-                            {questionsErrors[tech.name] ? (
-                              <div className="bg-red-light/30 rounded-lg border border-red/20 px-4 py-3">
-                                <p className="text-sm text-red mb-2">{questionsErrors[tech.name]}</p>
-                                <button
-                                  onClick={() => handleLoadQuestions(tech.name, tech.category, tech.required_level)}
-                                  disabled={loadingQuestions === tech.name}
-                                  className="text-xs bg-blue text-white rounded-full px-4 py-1.5 font-medium hover:bg-blue/90 transition-colors disabled:opacity-50"
-                                >
-                                  {loadingQuestions === tech.name ? "重试中..." : "重试"}
-                                </button>
-                              </div>
-                            ) : skillQuestions[tech.name] ? (
-                              (skillQuestions[tech.name].questions ?? []).length > 0 ? (
-                                <div className="space-y-1.5">
-                                  {skillQuestions[tech.name].questions.map((q, idx) => (
-                                    <details key={idx} className="bg-surface/50 rounded-lg border border-hairline">
-                                      <summary className="px-3 py-2 text-sm text-charcoal cursor-pointer flex items-center gap-2">
-                                        <span className={`text-xs rounded-full px-1.5 py-0.5 font-medium shrink-0 ${getDifficultyColor(q.difficulty)}`}>
-                                          {getDifficultyLabel(q.difficulty)}
-                                        </span>
-                                        {q.question}
-                                      </summary>
-                                      <div className="px-3 pb-3 pt-1 text-sm text-slate border-t border-hairline mt-1">
-                                        {q.answer_hint || "暂无答案"}
-                                      </div>
-                                    </details>
-                                  ))}
-                                </div>
-                              ) : (
-                                <p className="text-xs text-muted">没生成出题目，点技能名重试。</p>
-                              )
-                            ) : null}
-                          </div>
-                        )}
-                      </div>
-                      );
-                    })}
+                    <p className="text-xs text-muted">已选择 {selectedImages.length} 张图片 · 可继续 Ctrl+V 粘贴</p>
                   </div>
                 ) : (
-                  <p className="text-sm text-muted">配置 DEEPSEEK_API_KEY 后自动分析技术栈</p>
-                )}
-              </div>
-
-              {/* Key requirements */}
-              {analysisResult?.key_requirements && analysisResult.key_requirements.length > 0 && (
-                <div className="bg-canvas rounded-xl border border-hairline p-5 transition-all duration-200 hover:border-blue/20" style={entrance(mounted, 0.2)}>
-                  <h3 className="font-semibold text-sm text-ink mb-3">核心要求</h3>
-                  <ul className="space-y-2">
-                    {analysisResult.key_requirements.map((req, i) => (
-                      <li key={i} className="flex items-start gap-2 text-sm text-slate">
-                        <span className="text-blue mt-0.5 shrink-0">&#8226;</span>
-                        <span>{req}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {/* JD 专属题：出题表单里勾了这份 JD 的题落这儿（后端按 jd_analysis_id 筛） */}
-              <div data-tour="jd-questions" className="bg-canvas rounded-xl border border-hairline p-5 transition-all duration-200 hover:border-blue/20" style={entrance(mounted, 0.22)}>
-                <div className="flex items-center justify-between gap-2 mb-3">
-                  <h3 className="font-semibold text-sm text-ink">
-                    JD 专属题{jdQuestions.length > 0 && <span className="text-muted font-normal">（{jdQuestions.length}）</span>}
-                  </h3>
-                  <div className="flex items-center gap-2">
-                    {jdQuestions.length > 0 && (
-                      <button
-                        onClick={() => exportQuestionsToPDF({
-                          title: `${currentAnalysis.title || "JD"} 复习卷`,
-                          subtitle: [currentAnalysis.company, currentAnalysis.position].filter(Boolean).join(" · "),
-                          questions: jdQuestions,
-                          showAnswers: true,
-                        })}
-                        className="bg-surface text-slate rounded-full px-3 py-1.5 text-xs font-semibold hover:text-ink transition-colors"
-                      >
-                        导出复习卷
-                      </button>
-                    )}
-                    <button
-                      onClick={() => navigate(`/quiz?jd=${currentAnalysis.id}`)}
-                      className="bg-blue-light text-blue rounded-full px-3 py-1.5 text-xs font-semibold hover:bg-blue-light/70 transition-colors"
-                    >
-                      去出题 →
-                    </button>
+                  <div onClick={() => fileInputRef.current?.click()} className="cursor-pointer space-y-2 py-8 text-center">
+                    <p className="text-sm font-medium text-charcoal">点击上传 JD 截图</p>
+                    <p className="text-xs text-muted">支持 PNG、JPG，最大 10MB，支持 Ctrl+V 粘贴</p>
                   </div>
-                </div>
-                {jdQuestions.length === 0 ? (
-                  <p className="text-sm text-muted">还没有这份 JD 的题 —— 点「去出题」生成时会带上它的岗位与技术栈语境。</p>
-                ) : (
-                  <ul className="space-y-2">
-                    {jdQuestions.map((q) => (
-                      <li key={q.id} className="border border-hairline rounded-lg px-3 py-2">
-                        <div className="flex items-start gap-2">
-                          <span className="shrink-0 text-[10px] font-semibold rounded-full px-2 py-0.5 bg-surface text-slate mt-0.5">
-                            {q.type === "single_choice" ? "单选" : q.type === "multi_choice" ? "多选" : "问答"}
-                          </span>
-                          <span className="flex-1 text-sm text-charcoal">{q.question_text}</span>
-                        </div>
-                        {q.correct_answer && (
-                          <details className="mt-1.5">
-                            <summary className="text-xs text-muted cursor-pointer hover:text-blue">看答案</summary>
-                            <p className="text-xs text-slate mt-1 whitespace-pre-wrap">{q.correct_answer}</p>
-                          </details>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
                 )}
+                <input ref={fileInputRef} type="file" accept="image/*" multiple onChange={handleImageSelect} className="hidden" />
               </div>
-
-              {/* Next steps */}
-              {currentAnalysis.tech_stack.length > 0 && (
-                <div className="bg-blue-light/50 border border-blue/20 rounded-xl p-5 transition-all duration-200 hover:border-blue/40" style={entrance(mounted, 0.25)}>
-                  <h3 className="font-semibold text-sm text-blue mb-2">下一步</h3>
-                  <p className="text-sm text-slate mb-3">
-                    勾选技术栈里需要练的技术（可「全选」），点 <strong>导入选中</strong> 一次加进技能库。
-                    导入后到 <a href="/skills" className="text-blue underline">技能库</a> 里生成知识图谱、刷题和记笔记。
-                  </p>
-                </div>
-              )}
-            </>
+              <div className="mt-3 flex items-center gap-2">
+                <button
+                  onClick={handleAnalyzeImage}
+                  disabled={selectedImages.length === 0 || imageStartedAt !== null}
+                  className={BTN_PRIMARY}
+                >
+                  {imageStartedAt !== null ? "OCR 识别中…" : "分析 JD"}
+                </button>
+                <span className="ml-auto text-xs text-muted">识别后自动走同一套分析</span>
+              </div>
+            </div>
           )}
+
+          {error && <p className="mt-3 text-xs text-red">{error}</p>}
+        </div>
+      </div>
+    </div>
+  );
+
+  /* ── 分析中：真实计时 + 骨架，不做假进度 ───────────────── */
+  const renderWaiting = () => (
+    <div className="page-shell">
+      <div>
+        <div className="text-[12px] text-muted">工作区 / JD 分析</div>
+        <h1 className="mt-1.5 text-[26px] font-semibold leading-[1.15] tracking-[-.01em] text-muted">
+          {company || position ? [company, position].filter(Boolean).join(" · ") : "正在分析 JD"}
+        </h1>
+        <div className="mt-[7px] text-[13px] text-muted">
+          刚刚提交 · {imageStartedAt !== null ? "图片输入" : "文本输入"}
         </div>
       </div>
 
+      <div className="mt-4 flex flex-wrap items-center gap-2.5 rounded-lg bg-surface px-4 py-3 text-[13.5px] text-charcoal">
+        <span className="h-[7px] w-[7px] shrink-0 animate-pulse rounded-full bg-blue" />
+        <span>正在分析职位描述</span>
+        <span className="tabular-nums text-muted">
+          <ElapsedTime startedAt={jdAnalyzeStartedAt ?? imageStartedAt} />
+        </span>
+        {jdAnalyzeStartedAt !== null && (
+          <button onClick={handleCancelAnalyze} className={`${BTN_GHOST} ml-auto`}>
+            取消分析
+          </button>
+        )}
+      </div>
+      <p className="mt-2 text-xs leading-relaxed text-muted">
+        通常需要几十秒。可以先切到别的页面，分析会继续；请勿关闭或刷新浏览器。
+      </p>
+
+      <div className="mt-5 h-16 animate-pulse rounded-lg bg-[#f1f1ef]" />
+      <div className="mt-6">
+        <div className="text-xs font-medium text-muted">技术栈</div>
+        <div className="mt-2 space-y-1">
+          {[90, 72, 104, 84, 64, 96].map((w, i) => (
+            <div key={i} className="flex items-center gap-2.5 py-[7px]">
+              <span className="h-3.5 w-3.5 shrink-0 animate-pulse rounded-[3px] bg-[#f1f1ef]" />
+              <span className="h-3 animate-pulse rounded bg-[#f1f1ef]" style={{ width: w }} />
+              <span className="h-2.5 w-9 animate-pulse rounded bg-[#f1f1ef]" />
+              <span className="ml-auto h-2.5 w-16 animate-pulse rounded bg-[#f1f1ef]" />
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="mt-6">
+        <div className="text-xs font-medium text-muted">核心要求</div>
+        <div className="mt-3 space-y-2.5">
+          {[92, 78, 64].map((w) => (
+            <div key={w} className="h-2.5 animate-pulse rounded bg-[#f1f1ef]" style={{ width: `${w}%` }} />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+
+  /* ── 结果态：工作台 ───────────────────────────────────── */
+  const renderResult = () => {
+    if (!currentAnalysis) return null;
+    const techCount = currentAnalysis.tech_stack.length;
+    const gapCount = importable.length;
+    const source = currentAnalysis.job_url ? "BOSS直聘" : "手动录入";
+    const date = new Date(currentAnalysis.created_at).toLocaleDateString("zh-CN");
+    const title = [currentAnalysis.company, currentAnalysis.position].filter(Boolean).join(" · ") || currentAnalysis.title || "JD 分析";
+    return (
+      <div className="page-shell">
+        {/* 返回历史：结果页原来只有「历史」下拉，没有回列表的入口 */}
+        <button
+          onClick={() => openInput()}
+          className="mb-2 inline-flex items-center gap-1 text-[12.5px] text-slate transition-all hover:gap-1.5 hover:text-ink active:scale-95"
+        >
+          ← JD 分析
+        </button>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="mt-1.5 truncate text-[26px] font-semibold leading-[1.15] tracking-[-.01em] text-ink">{title}</h1>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+          <div className="relative" data-tour="jd-history">
+            <button onClick={() => setHistoryOpen((v) => !v)} className={BTN_GHOST} aria-expanded={historyOpen}>
+              历史
+              <CaretDown size={11} />
+            </button>
+            {historyOpen && (
+              <div className="absolute right-0 top-full z-30 mt-1 max-h-80 w-64 overflow-y-auto rounded-lg border border-hairline bg-canvas py-1 shadow-dropdown">
+                {analyses.length === 0 ? (
+                  <p className="px-3 py-2 text-xs text-muted">还没有分析记录</p>
+                ) : (
+                  analyses.map((a) => (
+                    <button
+                      key={a.id}
+                      onClick={() => openAnalysis(a.id)}
+                      className="block w-full px-3 py-1.5 text-left hover:bg-surface"
+                    >
+                      <div className="truncate text-[13px] font-medium text-ink">{analysisLabel(a)}</div>
+                      <div className="text-[11.5px] text-muted">
+                        {new Date(a.created_at).toLocaleDateString("zh-CN")}
+                      </div>
+                    </button>
+                  ))
+                )}
+                <div className="my-1 border-t border-hairline" />
+                <button
+                  onClick={() => openInput()}
+                  className="block w-full px-3 py-1.5 text-left text-[13px] text-charcoal hover:bg-surface hover:text-ink"
+                >
+                  ＋ 分析新的 JD
+                </button>
+              </div>
+            )}
+          </div>
+          <button onClick={() => openInput(currentAnalysis)} className={BTN_GHOST}>
+            重新分析
+          </button>
+          <button onClick={() => openInput()} className={BTN_PRIMARY}>
+            ＋ 分析新的 JD
+          </button>
+          </div>
+        </div>
+
+        {hasUnavailableField(currentAnalysis) && (
+          <div className="mt-4">
+            <AIErrorBox
+              message="AI 服务暂不可用，请稍后再试"
+              onRetry={() => openInput(currentAnalysis)}
+              retryLabel="重新分析"
+              loading={loading}
+            />
+          </div>
+        )}
+        {error && <p className="mt-3 text-xs text-red">{error}</p>}
+
+        {/* 统计条 */}
+        <div className="flex flex-wrap items-start gap-x-11 gap-y-4 pt-5">
+          <div>
+            <div className="text-2xl font-semibold leading-tight text-ink">{techCount}</div>
+            <div className="mt-0.5 text-xs text-muted">技术栈</div>
+          </div>
+          <div>
+            <div className="text-2xl font-semibold leading-tight text-ink">{importedCount}</div>
+            <div className="mt-0.5 text-xs text-muted">已在技能库</div>
+          </div>
+          <div>
+            <div className="text-2xl font-semibold leading-tight text-ink">{gapCount}</div>
+            <div className="mt-0.5 text-xs text-muted">缺口</div>
+            {techCount > 0 && (
+              <div className="mt-2 h-1 w-[90px] overflow-hidden rounded-full bg-[#efefed]">
+                <div className="h-full rounded-full bg-blue" style={{ width: `${(importedCount / techCount) * 100}%` }} />
+              </div>
+            )}
+          </div>
+          <div className="ml-auto text-right">
+            <div className="mb-1.5 text-xs text-muted">来源</div>
+            <div className="text-[13px] text-charcoal">{source} · {date}</div>
+          </div>
+        </div>
+
+        {/* 五个维度：业务 / 团队 / 职级 / 薪资 / 产出 */}
+        {insights.length > 0 ? (
+          <div className="mt-6 grid grid-cols-1 gap-x-10 gap-y-6 border-t border-hairline pt-6 sm:grid-cols-2 min-[1180px]:grid-cols-3">
+            {insights.map((item, i) => (
+              <section key={i} className="min-w-0">
+                <div className="flex items-baseline gap-2">
+                  <span className="text-[11px] font-medium tabular-nums text-muted">{String(i + 1).padStart(2, "0")}</span>
+                  <h2 className="text-[13px] font-semibold text-ink">{item.title}</h2>
+                </div>
+                <p className="mt-1.5 text-[13.5px] leading-[1.75] text-charcoal">{item.content}</p>
+              </section>
+            ))}
+          </div>
+        ) : (
+          <div className="mt-3.5 rounded-lg bg-surface px-4 py-3 text-[13.5px] leading-relaxed text-charcoal">
+            {analysisResult?.role_summary && !isUnavailable(analysisResult.role_summary)
+              ? analysisResult.role_summary
+              : "AI 未能生成职位概述，请重新分析。"}
+            {(analysisResult?.experience_years || analysisResult?.education) && (
+              <div className="mt-1.5 text-xs text-muted">
+                {[analysisResult?.experience_years, analysisResult?.education].filter(Boolean).join(" · ")}
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="mt-5 grid grid-cols-1 items-start gap-8 min-[1100px]:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] min-[1100px]:gap-11">
+          {/* 技术栈 */}
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-semibold text-ink">
+                技术栈
+                {techCount > 0 && <span className="ml-1.5 text-xs font-normal text-muted">{techCount}</span>}
+              </div>
+              {techCount > 0 && (
+                <div data-tour="jd-import" className="flex items-center gap-3">
+                  <label className="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-slate">
+                    <input
+                      type="checkbox"
+                      checked={allSelected}
+                      disabled={importable.length === 0}
+                      onChange={() => setSelectedTechs(allSelected ? new Set() : new Set(importable.map((t) => t.name)))}
+                      className="accent-blue disabled:opacity-40"
+                    />
+                    全选
+                  </label>
+                  <button
+                    onClick={handleBulkImport}
+                    disabled={selectedTechs.size === 0 || importing}
+                    className={BTN_SECONDARY}
+                  >
+                    {importing ? "导入中…" : `导入选中 (${selectedTechs.size})`}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {importMsg && <p className="mt-2 text-xs text-slate">{importMsg}</p>}
+            {similarConfirm && (
+              <div className="mt-2 rounded-md border border-amber/30 bg-amber/5 px-3 py-2">
+                <p className="mb-2 text-xs text-slate">
+                  技能库已有相似技能：
+                  {similarConfirm.map((p) => `${p.existing}（本次 ${p.name}）`).join("、")}
+                  。仍要导入吗？
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => {
+                      const toImport = currentAnalysis.tech_stack.filter((t) => selectedTechs.has(t.name));
+                      setSimilarConfirm(null);
+                      void doBulkImport(toImport);
+                    }}
+                    disabled={importing}
+                    className="rounded-md bg-amber px-2.5 py-1 text-xs font-medium text-white disabled:opacity-50"
+                  >
+                    仍然导入
+                  </button>
+                  <button onClick={() => setSimilarConfirm(null)} className="text-xs text-slate hover:text-ink">
+                    取消
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {techCount > 0 ? (
+              <div data-tour="jd-tech-list" className="mt-1">
+                {currentAnalysis.tech_stack.map((tech, i) => {
+                  const imported = importedNames.has(normalizeSkillName(tech.name));
+                  const similar = imported ? null : findSimilarSkill(tech.name, skillNames);
+                  const questions = techQuestions[tech.name];
+                  return (
+                    <div key={i}>
+                      <div className="-mx-2 flex items-center gap-2.5 rounded-md px-2 py-[7px] transition-colors hover:bg-surface">
+                        <input
+                          type="checkbox"
+                          checked={imported || selectedTechs.has(tech.name)}
+                          disabled={imported}
+                          onChange={() => toggleTech(tech.name)}
+                          className="shrink-0 accent-blue disabled:opacity-40"
+                          title={imported ? "已在技能库" : "勾选后可批量导入技能库"}
+                        />
+                        <button
+                          onClick={() => handleLoadQuestions(tech.name, tech.category, tech.required_level)}
+                          className="flex min-w-0 items-center gap-2 text-left"
+                        >
+                          <span className="truncate text-sm font-medium text-ink">{tech.name}</span>
+                          <span className={`shrink-0 rounded-[4px] px-1.5 py-px text-[11px] font-medium ${getCategoryColor(tech.category)}`}>
+                            {tech.category}
+                          </span>
+                          <span className={`shrink-0 text-xs ${getLevelColor(tech.required_level)}`}>
+                            {tech.required_level}
+                          </span>
+                        </button>
+                        <span className="ml-auto flex shrink-0 items-center gap-2 text-xs">
+                          {imported ? (
+                            <span className="flex items-center gap-1 text-green">
+                              <span className="h-1.5 w-1.5 rounded-full bg-green" />
+                              已导入
+                            </span>
+                          ) : similar ? (
+                            <span
+                              title={`技能库已有相似技能「${similar}」，导入会新建一条`}
+                              className="rounded-[4px] bg-amber-light px-1.5 py-px text-[11px] font-medium text-amber"
+                            >
+                              疑似重复
+                            </span>
+                          ) : techQuestionsLoading[tech.name] ? (
+                            <span className="text-blue">生成中…</span>
+                          ) : questions?.questions.length ? (
+                            <span className="text-muted">已加载</span>
+                          ) : (
+                            <button
+                              onClick={() => handleLoadQuestions(tech.name, tech.category, tech.required_level)}
+                              className="rounded-[4px] px-1.5 py-0.5 text-muted hover:bg-[#efefed] hover:text-ink"
+                            >
+                              出题
+                            </button>
+                          )}
+                        </span>
+                      </div>
+
+                      {/* 由易到难的面试题（服务端已按难度排好序） */}
+                      {activeTech === tech.name && (
+                        <div className="mb-3 ml-6 border-l-2 border-hairline pb-1 pl-3.5 pt-1">
+                          {techQuestionsLoading[tech.name] ? (
+                            <div className="flex items-center gap-2 rounded-md bg-blue-light px-3 py-2 text-xs text-charcoal">
+                              <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-blue" />
+                              <span>正在生成由易到难的面试题</span>
+                              <span className="ml-auto text-muted">
+                                <ElapsedTime startedAt={techQuestionsStartedAt[tech.name] ?? null} prefix="" />
+                              </span>
+                            </div>
+                          ) : techQuestionsErrors[tech.name] ? (
+                            <div className="rounded-md bg-red-light/40 px-3 py-2">
+                              <p className="mb-2 text-xs text-red">{techQuestionsErrors[tech.name]}</p>
+                              <button
+                                onClick={() => handleLoadQuestions(tech.name, tech.category, tech.required_level)}
+                                className="rounded-md bg-blue px-2.5 py-1 text-xs font-medium text-white hover:bg-blue/90"
+                              >
+                                重试
+                              </button>
+                            </div>
+                          ) : questions ? (
+                            (questions.questions ?? []).length > 0 ? (
+                              <div className="space-y-0.5">
+                                {questions.questions.map((q, idx) => (
+                                  <details key={idx} className="rounded-md">
+                                    <summary className="-mx-2 flex cursor-pointer list-none items-start gap-2.5 rounded-md px-2 py-1.5 text-[13px] leading-[1.55] text-charcoal hover:bg-surface">
+                                      <span className={`mt-0.5 shrink-0 rounded-[4px] px-1.5 py-px text-[11px] font-medium ${getDifficultyColor(q.difficulty)}`}>
+                                        {getDifficultyLabel(q.difficulty)}
+                                      </span>
+                                      <span>{q.question}</span>
+                                    </summary>
+                                    <div className="ml-4 mt-1 text-[13px] leading-relaxed text-slate">
+                                      {q.answer_hint || "暂无答案"}
+                                    </div>
+                                  </details>
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="text-xs text-muted">没生成出题目，点技术名重试。</p>
+                            )
+                          ) : null}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="mt-3 text-sm text-muted">配置 DEEPSEEK_API_KEY 后自动分析技术栈</p>
+            )}
+          </div>
+
+          {/* 右栏：核心要求 + JD 原文 */}
+          <div className="min-w-0">
+            {analysisResult?.key_requirements && analysisResult.key_requirements.length > 0 && (
+              <div>
+                <div className="text-sm font-semibold text-ink">核心要求</div>
+                <ul className="mt-2 list-disc space-y-1 pl-5 text-[13.5px] leading-[1.8] text-charcoal">
+                  {analysisResult.key_requirements.map((req, i) => (
+                    <li key={i}>{req}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <details className="mt-7">
+              <summary className="cursor-pointer list-none text-[13px] text-slate hover:text-ink">JD 原文</summary>
+              <div className="mt-2 whitespace-pre-line rounded-lg bg-surface px-4 py-3.5 text-[13px] leading-[1.75] text-slate">
+                {currentAnalysis.jd_text || "（没有保存原文）"}
+              </div>
+            </details>
+          </div>
+        </div>
+
+        {/* 下一步 */}
+        {techCount > 0 && (
+          <div className="mt-8 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-blue-light px-4 py-3 text-[13.5px] text-charcoal">
+            <span>
+              <strong className="font-medium text-ink">建议下一步</strong>
+              {" —— "}
+              {gapCount > 0
+                ? `先导入 ${gapCount} 项缺口技术，再去技能库生成知识图谱。`
+                : "技术栈已全部导入，去技能库生成知识图谱，把技术栈变成可练的单元。"}
+            </span>
+            <span className="flex shrink-0 items-center gap-1.5">
+              {gapCount > 0 && (
+                <button onClick={() => void requestImport(importable)} disabled={importing} className={BTN_PRIMARY}>
+                  {importing ? "导入中…" : `导入 ${gapCount} 项`}
+                </button>
+              )}
+              <button onClick={() => navigate("/skills")} className={BTN_SECONDARY}>
+                去技能库
+              </button>
+            </span>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div>
+      {view === "loading" ? renderWaiting() : view === "input" ? renderInput() : renderResult()}
       <AppTour tourId="jd-result" when={justAnalyzed} />
+      {loginDialog}
     </div>
   );
 }

@@ -9,10 +9,17 @@ export interface LearningPlan {
 }
 
 import { create } from "zustand";
-import { api } from "@core/api/client";
+import { api, notifyIfUnauthorized } from "@core/api/client";
+import { singleFlight } from "@core/api/singleFlight";
 import { hasUnavailableField } from "@core/services/aiDegrade";
+import { cacheGetJSON, cacheSet, questionsCacheKey, hasQuestions } from "@core/services/localCache";
 import type { Skill, SkillCreate, LearningResource, LearningResourceCreate, InterviewQuestion, InterviewQuestionCreate, KnowledgeGraph, SkillNote } from "@core/models/skill";
 import type { JDAnalysis, JDAnalysisListItem } from "@core/models/jd";
+
+/** 点击技术名加载的「由易到难的面试题」（/api/ai/skill-questions） */
+export interface SkillQuestions {
+  questions: { question: string; difficulty: string; answer_hint: string }[];
+}
 
 interface SkillState {
   skills: Skill[];
@@ -34,10 +41,23 @@ interface SkillState {
   notesSkillId: number | null;
   loading: boolean;
   error: string | null;
+  /** 正在跑 JD 分析的开始时刻。锚 store 不锚组件：切页回来计时继续，侧栏任务条也读它 */
+  jdAnalyzeStartedAt: number | null;
+  cancelAnalyzeJD: () => void;
+  /** JD 页的 AI 生成任务状态放在 store：离开再回来（切页 / 返回）时，生成中的提示不能丢 */
+  techQuestions: Record<string, SkillQuestions>;      // 按技术名
+  techQuestionsLoading: Record<string, boolean>;
+  techQuestionsErrors: Record<string, string>;
+  techQuestionsStartedAt: Record<string, number | null>; // 点技术名出题的计时锚点
+  loadTechQuestions: (techName: string, category: string, requiredLevel: string) => Promise<void>;
 
   fetchSkills: (category?: string) => Promise<void>;
   addSkill: (data: SkillCreate) => Promise<Skill>;
   updateSkill: (id: number, data: Partial<SkillCreate>) => Promise<void>;
+  /** 拖拽换分类：只改 category，不触发整页 loading（否则每次拖动闪加载点） */
+  moveSkillToCategory: (id: number, category: string) => Promise<void>;
+  /** 整类改名：把属于 from 的所有技能改成 to（to 为空串 = 归到「未分类」） */
+  renameCategory: (from: string, to: string) => Promise<void>;
   deleteSkill: (id: number) => Promise<void>;
   analyzeJD: (jdText: string, company?: string, position?: string, resumeId?: number) => Promise<JDAnalysis>;
   fetchAnalyses: () => Promise<void>;
@@ -56,6 +76,8 @@ interface SkillState {
   generateLearningPlan: (skillId: number, requiredLevel: string, priorUnderstanding?: string) => Promise<void>;
   fetchGraph: (skillId: number) => Promise<KnowledgeGraph | null>;
   generateGraph: (skillId: number) => Promise<void>;
+  saveSelfAssessment: (skillId: number, ratings: Record<string, number>) => Promise<void>;
+  syncQuestions: (skillId: number) => Promise<void>;
   fetchNotes: (skillId: number) => Promise<SkillNote[]>;
   /** 只传要改的字段：Cornell 与便签各存各的，不会互相覆盖 */
   saveNote: (skillId: number, unitKey: string, patch: { cornell?: string; sticky?: string }) => Promise<void>;
@@ -63,6 +85,9 @@ interface SkillState {
   fetchProgress: (skillId: number) => Promise<string[]>;
   setUnitProgress: (skillId: number, unitKey: string, completed: boolean) => Promise<string[]>;
 }
+
+/** 当前在途的 JD 分析请求（取消用）。模块级：组件卸载 / 切页不丢 */
+let analyzeAbort: AbortController | null = null;
 
 export const useSkillStore = create<SkillState>((set) => ({
   skills: [],
@@ -81,6 +106,11 @@ export const useSkillStore = create<SkillState>((set) => ({
   notesSkillId: null,
   loading: false,
   error: null,
+  jdAnalyzeStartedAt: null,
+  techQuestions: {},
+  techQuestionsLoading: {},
+  techQuestionsErrors: {},
+  techQuestionsStartedAt: {},
 
   fetchSkills: async (category?: string) => {
     set({ loading: true, error: null });
@@ -93,17 +123,18 @@ export const useSkillStore = create<SkillState>((set) => ({
     }
   },
 
-  addSkill: async (data: SkillCreate) => {
-    set({ loading: true, error: null });
-    try {
-      const skill = await api.post<Skill>("/api/skills", data);
-      set((s) => ({ skills: [skill, ...s.skills], loading: false }));
-      return skill;
-    } catch (e) {
-      set({ error: (e as Error).message, loading: false });
-      throw e;
-    }
-  },
+  addSkill: (data: SkillCreate) =>
+    singleFlight(`skill:add:${JSON.stringify(data)}`, async () => {
+      set({ loading: true, error: null });
+      try {
+        const skill = await api.post<Skill>("/api/skills", data);
+        set((s) => ({ skills: [skill, ...s.skills], loading: false }));
+        return skill;
+      } catch (e) {
+        set({ error: (e as Error).message, loading: false });
+        throw e;
+      }
+    }),
 
   updateSkill: async (id: number, data: Partial<SkillCreate>) => {
     set({ loading: true, error: null });
@@ -116,6 +147,22 @@ export const useSkillStore = create<SkillState>((set) => ({
     } catch (e) {
       set({ error: (e as Error).message, loading: false });
     }
+  },
+
+  moveSkillToCategory: async (id: number, category: string) => {
+    const updated = await api.put<Skill>(`/api/skills/${id}`, { category });
+    set((s) => ({ skills: s.skills.map((k) => (k.id === id ? updated : k)) }));
+  },
+
+  renameCategory: async (from: string, to: string) => {
+    const cat = to === "未分类" ? "" : to;
+    const targets = useSkillStore.getState().skills.filter((s) => (s.category || "未分类") === from);
+    if (!targets.length) return;
+    const updated = await Promise.all(
+      targets.map((s) => api.put<Skill>(`/api/skills/${s.id}`, { category: cat })),
+    );
+    const byId = new Map(updated.map((u) => [u.id, u]));
+    set((s) => ({ skills: s.skills.map((k) => byId.get(k.id) ?? k) }));
   },
 
   deleteSkill: async (id: number) => {
@@ -131,20 +178,38 @@ export const useSkillStore = create<SkillState>((set) => ({
     }
   },
 
-  analyzeJD: async (jdText: string, company = "", position = "", resumeId?: number) => {
-    set({ loading: true, error: null });
-    try {
-      const result = await api.post<JDAnalysis>("/api/jd/analyze", { jd_text: jdText, company, position, resume_id: resumeId ?? null });
-      set((s) => ({
-        currentAnalysis: result,
-        analyses: [{ id: result.id, company: result.company, position: result.position, title: result.title, resume_id: result.resume_id, created_at: result.created_at }, ...s.analyses],
-        loading: false,
-      }));
-      return result;
-    } catch (e) {
-      set({ error: (e as Error).message, loading: false });
-      throw e;
-    }
+  analyzeJD: (jdText: string, company = "", position = "", resumeId?: number) =>
+    // 同一份 JD + 岗位参数在返回前只发一次：错误页「重新分析」连点会建出多条分析记录
+    singleFlight(`jd:analyze:${jdText}|${company}|${position}|${resumeId ?? ""}`, async () => {
+      const controller = new AbortController();
+      analyzeAbort = controller;
+      set({ loading: true, error: null, jdAnalyzeStartedAt: Date.now() });
+      try {
+        const result = await api.post<JDAnalysis>(
+          "/api/jd/analyze",
+          { jd_text: jdText, company, position, resume_id: resumeId ?? null },
+          controller.signal,
+        );
+        set((s) => ({
+          currentAnalysis: result,
+          analyses: [{ id: result.id, company: result.company, position: result.position, title: result.title, resume_id: result.resume_id, created_at: result.created_at }, ...s.analyses],
+          loading: false,
+          jdAnalyzeStartedAt: null,
+        }));
+        return result;
+      } catch (e) {
+        // 用户主动取消不是错误：不回错误条，只收掉等待态
+        const aborted = (e as Error).name === "AbortError";
+        set({ error: aborted ? null : (e as Error).message, loading: false, jdAnalyzeStartedAt: null });
+        throw e;
+      } finally {
+        if (analyzeAbort === controller) analyzeAbort = null;
+      }
+    }),
+
+  cancelAnalyzeJD: () => {
+    analyzeAbort?.abort();
+    analyzeAbort = null;
   },
 
   fetchAnalyses: async () => {
@@ -194,6 +259,56 @@ export const useSkillStore = create<SkillState>((set) => ({
     }
   },
 
+  loadTechQuestions: (techName: string, category: string, requiredLevel: string) =>
+    singleFlight(`tech:questions:${techName}|${requiredLevel}`, async () => {
+      // 已有内容（内存或服务端缓存）直接用，不再调 AI（空题列表不算已加载）
+      const cached = useSkillStore.getState().techQuestions[techName]
+        ?? await cacheGetJSON<SkillQuestions>(questionsCacheKey(techName, requiredLevel));
+      if (cached && hasQuestions(cached) && !hasUnavailableField(cached)) {
+        set((s) => {
+          const errors = { ...s.techQuestionsErrors };
+          delete errors[techName];
+          return { techQuestions: { ...s.techQuestions, [techName]: cached }, techQuestionsErrors: errors };
+        });
+        return;
+      }
+      set((s) => ({
+        techQuestionsLoading: { ...s.techQuestionsLoading, [techName]: true },
+        techQuestionsErrors: { ...s.techQuestionsErrors, [techName]: "" },
+        techQuestionsStartedAt: { ...s.techQuestionsStartedAt, [techName]: Date.now() },
+      }));
+      try {
+        const resp = await fetch("/api/ai/skill-questions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tech_name: techName, category, required_level: requiredLevel }),
+        });
+        notifyIfUnauthorized(resp);
+        if (!resp.ok) {
+          set((s) => ({ techQuestionsErrors: { ...s.techQuestionsErrors, [techName]: "加载失败，请稍后重试" } }));
+          return;
+        }
+        const data = (await resp.json()) as SkillQuestions;
+        // 降级内容不当作已加载：显示内联错误 + 重试，避免「重新生成」死按钮
+        if (hasUnavailableField(data)) {
+          set((s) => ({ techQuestionsErrors: { ...s.techQuestionsErrors, [techName]: "AI 服务暂不可用，请稍后再试" } }));
+        } else if (!hasQuestions(data)) {
+          // 空结果不当已加载：进错误框带重试，也不写缓存（写进去就再也调不出 AI 了）
+          set((s) => ({ techQuestionsErrors: { ...s.techQuestionsErrors, [techName]: "没生成出题目，请重试" } }));
+        } else {
+          set((s) => ({ techQuestions: { ...s.techQuestions, [techName]: data } }));
+          void cacheSet(questionsCacheKey(techName, requiredLevel), JSON.stringify(data));
+        }
+      } catch {
+        set((s) => ({ techQuestionsErrors: { ...s.techQuestionsErrors, [techName]: "加载失败，请稍后重试" } }));
+      } finally {
+        set((s) => ({
+          techQuestionsLoading: { ...s.techQuestionsLoading, [techName]: false },
+          techQuestionsStartedAt: { ...s.techQuestionsStartedAt, [techName]: null },
+        }));
+      }
+    }),
+
   fetchResources: async (skillId: number) => {
     try {
       const resources = await api.get<LearningResource[]>(`/api/skills/${skillId}/resources`);
@@ -203,14 +318,15 @@ export const useSkillStore = create<SkillState>((set) => ({
     }
   },
 
-  addResource: async (skillId: number, data: LearningResourceCreate) => {
-    try {
-      const resource = await api.post<LearningResource>(`/api/skills/${skillId}/resources`, data);
-      set((s) => ({ resources: [...s.resources, resource] }));
-    } catch (e) {
-      set({ error: (e as Error).message });
-    }
-  },
+  addResource: (skillId: number, data: LearningResourceCreate) =>
+    singleFlight(`skill:${skillId}:resource:${JSON.stringify(data)}`, async () => {
+      try {
+        const resource = await api.post<LearningResource>(`/api/skills/${skillId}/resources`, data);
+        set((s) => ({ resources: [...s.resources, resource] }));
+      } catch (e) {
+        set({ error: (e as Error).message });
+      }
+    }),
 
   updateResource: async (skillId: number, resourceId: number, data: Partial<LearningResourceCreate>) => {
     try {
@@ -241,14 +357,15 @@ export const useSkillStore = create<SkillState>((set) => ({
     }
   },
 
-  addQuestion: async (skillId: number, data: InterviewQuestionCreate) => {
-    try {
-      const question = await api.post<InterviewQuestion>(`/api/skills/${skillId}/questions`, data);
-      set((s) => ({ questions: [...s.questions, question] }));
-    } catch (e) {
-      set({ error: (e as Error).message });
-    }
-  },
+  addQuestion: (skillId: number, data: InterviewQuestionCreate) =>
+    singleFlight(`skill:${skillId}:question:${JSON.stringify(data)}`, async () => {
+      try {
+        const question = await api.post<InterviewQuestion>(`/api/skills/${skillId}/questions`, data);
+        set((s) => ({ questions: [...s.questions, question] }));
+      } catch (e) {
+        set({ error: (e as Error).message });
+      }
+    }),
 
   updateQuestion: async (skillId: number, questionId: number, data: Partial<InterviewQuestionCreate>) => {
     try {
@@ -336,6 +453,23 @@ export const useSkillStore = create<SkillState>((set) => ({
     } catch (e) {
       set({ error: (e as Error).message, loadingGraph: false });
     }
+  },
+
+  saveSelfAssessment: async (skillId: number, ratings: Record<string, number>) => {
+    const res = await api.put<{ ratings: Record<string, number> }>(
+      `/api/skills/${skillId}/self-assessment`, { ratings },
+    );
+    set((s) => ({
+      knowledgeGraph: s.graphSkillId === skillId && s.knowledgeGraph
+        ? { ...s.knowledgeGraph, self_assessment: res.ratings }
+        : s.knowledgeGraph,
+    }));
+    // 自评会改「已掌握」数，列表卡片的 graph_summary 得跟着更新（否则回列表还是旧数字）
+    void useSkillStore.getState().fetchSkills();
+  },
+
+  syncQuestions: async (skillId: number) => {
+    await api.post(`/api/skills/${skillId}/sync-questions`);
   },
 
   fetchNotes: async (skillId: number) => {

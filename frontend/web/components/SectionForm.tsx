@@ -1,5 +1,6 @@
 import { SECTION_FORM_CONFIGS, genId } from "@core/models/section";
 import type { FormField } from "@core/models/section";
+import RichText from "@web/components/RichText";
 
 interface SectionFormProps {
   sectionKey: string;
@@ -59,7 +60,7 @@ function SingleForm({
 
 // ─── Array mode ────────────────────────────────────────────
 
-function ArrayForm({
+export function ArrayForm({
   fields,
   data,
   onChange,
@@ -142,15 +143,25 @@ function FieldInput({
   onChange: (value: unknown) => void;
 }) {
   switch (field.type) {
-    case "textarea":
+    case "textarea": {
+      const text = (value as string) || "";
       return (
-        <textarea
-          value={(value as string) || ""}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder={field.placeholder}
-          className="w-full border border-hairline rounded-lg px-3 py-2 text-sm resize-y min-h-[80px] outline-none focus:border-blue transition-colors bg-canvas"
-        />
+        <>
+          <textarea
+            value={text}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder={field.placeholder}
+            className="w-full border border-hairline rounded-lg px-3 py-2 text-sm resize-y min-h-[80px] outline-none focus:border-blue transition-colors bg-canvas"
+          />
+          {text.trim() && (
+            <div className="mt-2 rounded-lg border border-dashed border-hairline bg-surface/60 px-3 py-2">
+              <div className="mb-1 text-[11px] text-muted">预览</div>
+              <RichText text={text} className="text-sm text-charcoal leading-relaxed" />
+            </div>
+          )}
+        </>
       );
+    }
 
     case "date":
       return (

@@ -47,12 +47,12 @@ export default function QuizRecords() {
             </svg>
           </div>
           <h3 className="text-base font-semibold text-ink mb-2">还没有答题记录</h3>
-          <p className="text-sm text-slate mb-6">开始刷题或参加模拟面试，记录会出现在这里</p>
+          <p className="text-sm text-slate mb-6">在技能库做初测或单元出题，记录会出现在这里</p>
           <button
-            onClick={() => navigate("/quiz")}
+            onClick={() => navigate("/skills")}
             className="bg-blue text-white rounded-full px-5 py-2 font-semibold text-sm hover:bg-blue/90 transition-all active:scale-95"
           >
-            去刷题
+            去技能库
           </button>
         </div>
       )}

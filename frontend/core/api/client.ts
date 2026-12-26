@@ -34,7 +34,7 @@ async function errorMessage(res: Response): Promise<string> {
 }
 
 class FetchHttpClient implements HttpClient {
-  private async request<T>(method: string, url: string, body?: unknown): Promise<T> {
+  private async request<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const headers: Record<string, string> = {};
     if (body !== undefined && !(body instanceof FormData)) {
       headers["Content-Type"] = "application/json";
@@ -44,6 +44,7 @@ class FetchHttpClient implements HttpClient {
       method,
       headers,
       body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
+      signal,
     });
 
     if (res.status === 204) return undefined as T;
@@ -63,8 +64,8 @@ class FetchHttpClient implements HttpClient {
     return this.request<T>("GET", url);
   }
 
-  post<T>(url: string, body?: unknown): Promise<T> {
-    return this.request<T>("POST", url, body);
+  post<T>(url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+    return this.request<T>("POST", url, body, signal);
   }
 
   put<T>(url: string, body?: unknown): Promise<T> {

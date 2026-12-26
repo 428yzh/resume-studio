@@ -8,6 +8,8 @@ export interface Highlight {
   text: string;
   note: string;
   createdAt: number;
+  /** 选区起点在空白压缩全文中的偏移。老数据没有锚点 → 退回第一处匹配 */
+  start?: number;
 }
 
 export type HighlightSegment =
@@ -63,14 +65,18 @@ export function applyHighlights(text: string, highlights: Highlight[]): Highligh
   for (const h of sorted) {
     const needle = needles.get(h)!;
     if (!needle) continue;
-    let idx = 0;
-    while (true) {
-      const pos = cText.indexOf(needle, idx);
-      if (pos === -1) break;
-      if (!marks.some((m) => pos < m.end && pos + needle.length > m.start)) {
-        marks.push({ start: pos, end: pos + needle.length, id: h.id });
-      }
-      idx = pos + needle.length;
+    // 只标记该高亮自己那一处：有锚点用锚点（内容变了锚点对不上再退回第一处），
+    // 老数据没有锚点也只标第一处 —— 以前同一个词会把全文每一处一起点亮（#41）
+    let pos = -1;
+    if (typeof h.start === "number") {
+      const anchored = cText.indexOf(needle, h.start);
+      // 选区首尾空白压缩后最多差一个空格
+      if (anchored !== -1 && anchored - h.start <= 1) pos = anchored;
+    }
+    if (pos === -1) pos = cText.indexOf(needle);
+    if (pos === -1) continue;
+    if (!marks.some((m) => pos < m.end && pos + needle.length > m.start)) {
+      marks.push({ start: pos, end: pos + needle.length, id: h.id });
     }
   }
   if (!marks.length) return [{ type: "text", text }];

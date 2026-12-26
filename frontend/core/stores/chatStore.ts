@@ -174,9 +174,14 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     open: async (skillId, unitKey) => {
       hydrate();
-      const room = get().rooms[chatRoomKey(skillId, unitKey)];
-      if (room?.opened || room?.streaming) return; // 每单元单例：点开不重载（结论 2/16）
-      await runTurn(skillId, unitKey, []);
+      const key = chatRoomKey(skillId, unitKey);
+      const room = get().rooms[key];
+      if (room?.opened || room?.streaming) return; // 每单元单例：开过就不再动
+      // 2026-11-13 起不自动开场（原来是让 AI 读一遍笔记做点评）：纯问答，
+      // 打开就是空白对话 + 建议问题，省一次调用也让用户立刻能问。
+      set((s) => ({
+        rooms: { ...s.rooms, [key]: { ...(s.rooms[key] ?? EMPTY_ROOM), opened: true } },
+      }));
     },
 
     ask: async (skillId, unitKey, text) => {

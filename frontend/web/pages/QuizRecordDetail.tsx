@@ -26,7 +26,17 @@ export default function QuizRecordDetail() {
     );
   }
   if (!currentSession) {
-    return <div className="text-center py-12 text-muted text-sm animate-fade-in">记录不存在</div>;
+    return (
+      <div className="text-center py-16 animate-fade-in">
+        <p className="text-muted text-sm mb-4">记录不存在</p>
+        <button
+          onClick={() => navigate("/quiz/records")}
+          className="bg-blue text-white rounded-full px-5 py-2 text-sm font-semibold hover:bg-blue/90 transition-colors active:scale-95"
+        >
+          返回答题记录
+        </button>
+      </div>
+    );
   }
 
   const { questions, answers, mode, status, score, total_questions, correct_count, completed_at, unit_scores, skill_id, skill_name } = currentSession;
@@ -88,7 +98,7 @@ export default function QuizRecordDetail() {
           )}
         </div>
 
-        <div className="grid grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
           {[
             { value: total_questions, color: "text-ink", label: "总题数" },
             { value: correct_count, color: "text-green", label: "正确" },

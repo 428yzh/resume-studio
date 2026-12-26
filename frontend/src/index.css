@@ -1,40 +1,43 @@
 @import "tailwindcss";
 
 @theme {
-  /* Surface — all tinted toward brand blue at minimal chroma */
-  --color-canvas: oklch(99.5% 0.002 250);
-  --color-surface: oklch(96% 0.005 250);
-  --color-hairline: oklch(91% 0.008 250);
+  /* Surface — Notion 风：白底 + 中性暖灰（见 design/2026-10-24 全站视觉语言 v2） */
+  --color-canvas: #ffffff;
+  --color-surface: #f7f7f7;
+  --color-hairline: #e5e5e5;
 
   /* Text */
-  --color-ink: oklch(12% 0.005 250);
-  --color-charcoal: oklch(25% 0.008 250);
-  --color-slate: oklch(40% 0.015 250);
-  --color-muted: oklch(65% 0.015 250);
+  --color-ink: #171717;
+  --color-charcoal: #404040;
+  --color-slate: #737373;
+  --color-muted: #a3a3a3;
 
-  /* Brand */
-  --color-blue: oklch(55% 0.18 260);
-  --color-blue-light: oklch(88% 0.06 250);
-  --color-green: oklch(55% 0.14 160);
-  --color-green-light: oklch(90% 0.04 160);
-  --color-amber: oklch(65% 0.14 80);
-  --color-amber-light: oklch(92% 0.04 80);
-  --color-red: oklch(55% 0.18 30);
-  --color-red-light: oklch(90% 0.05 30);
+  /* Brand — 站内主色仍是蓝。绿色只属于开屏照片（登录页），不铺界面元素：
+     按钮 / 链接 / 选中态该是什么色就是什么色，别拿品牌色刷满全站（2026-11-10 定）。 */
+  --color-blue: #1456f0;
+  --color-blue-light: #eef3ff;
+  /* 掌握度档位用色 */
+  --color-green: #0f7b6c;
+  --color-green-light: #e7f1ee;
+  --color-amber: #9a5b0b;
+  --color-amber-light: #f9efe1;
+  --color-red: #b03b34;
+  --color-red-light: #fbeae8;
 
   /* Typography */
-  --font-sans: "DM Sans", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Inter", -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
 
   /* Radius */
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
-  --radius-2xl: 24px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+  --radius-2xl: 12px;
   --radius-full: 9999px;
 
   /* Shadows */
   --shadow-card: none;
+  --shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.05);
   --shadow-dropdown: 0 4px 12px rgba(0, 0, 0, 0.08);
   --shadow-modal: 0 8px 32px rgba(0, 0, 0, 0.12);
 
@@ -129,7 +132,7 @@ body {
   transition: stroke-dashoffset 1s ease-out;
 }
 
-/* 首访导览（driver.js）：对齐 Airtable 风格 —— 圆角、发丝边、pill 按钮、蓝主色 */
+/* 首访导览（driver.js）：对齐 Notion 风 —— 小圆角、发丝边、蓝主色 */
 .driver-popover.tour-popover {
   border-radius: var(--radius-xl);
   border: 1px solid var(--color-hairline);
@@ -151,7 +154,7 @@ body {
 }
 .driver-popover.tour-popover .driver-popover-navigation-btns button {
   border: none;
-  border-radius: var(--radius-full);
+  border-radius: var(--radius-md);
   padding: 6px 14px;
   font-size: 0.8125rem;
   font-weight: 600;
@@ -253,4 +256,151 @@ body {
 .markdown-prose a:hover {
   color: var(--color-blue);
   opacity: 0.8;
+}
+/* AI 讲解里的 GFM 表格：默认无边框会挤成一团；窄面板里横向滚动 */
+.markdown-prose table {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  color: var(--color-charcoal);
+  margin: 0.5rem 0;
+}
+.markdown-prose thead {
+  background: var(--color-surface);
+}
+.markdown-prose th,
+.markdown-prose td {
+  border: 1px solid var(--color-hairline);
+  padding: 0.375rem 0.625rem;
+  text-align: left;
+  vertical-align: top;
+}
+.markdown-prose th {
+  font-weight: 600;
+  color: var(--color-ink);
+  white-space: nowrap;
+}
+
+/* ── 技能行里的图谱玻璃珠（设计稿 `2026-10-27 技能库重设计 v2.html`）──
+   30px 珠子 + 22px 缩图；高光和玻璃罩是伪元素，别挪进组件（Tailwind 拼不出多段径向渐变） */
+.lens {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 0;
+  padding: 0;
+  flex-shrink: 0;
+  overflow: hidden;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(90% 90% at 30% 20%, rgba(255, 255, 255, .9) 0%, rgba(255, 255, 255, .38) 20%, rgba(255, 255, 255, 0) 46%),
+    radial-gradient(120% 120% at 50% 106%, rgba(20, 86, 240, .1) 0%, rgba(20, 86, 240, 0) 56%),
+    radial-gradient(circle at 50% 42%, #f9fbff 0%, #e8effb 62%, #d8e2f2 100%);
+  box-shadow:
+    0 0 0 1px rgba(20, 40, 80, .07),
+    0 1px 2px rgba(20, 40, 80, .12),
+    0 4px 9px rgba(20, 40, 80, .07),
+    inset 0 0 0 1px rgba(255, 255, 255, .75),
+    inset 0 -4px 6px rgba(20, 86, 240, .07);
+  transition: transform .14s ease, box-shadow .14s ease;
+}
+.lens::before {
+  content: "";
+  position: absolute;
+  left: 19%;
+  top: 11%;
+  width: 9px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .95);
+  filter: blur(1.1px);
+  transform: rotate(-24deg);
+  z-index: 2;
+  pointer-events: none;
+}
+.lens::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  z-index: 3;
+  pointer-events: none;
+  background:
+    radial-gradient(90% 90% at 28% 16%, rgba(255, 255, 255, .22), rgba(255, 255, 255, 0) 42%),
+    radial-gradient(120% 120% at 50% 112%, rgba(20, 86, 240, .06), rgba(20, 86, 240, 0) 52%);
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, .85), inset 0 -1px 2px rgba(20, 40, 80, .05);
+}
+.lens:hover {
+  transform: translateY(-1px) scale(1.03);
+  box-shadow:
+    0 0 0 1px rgba(20, 40, 80, .09),
+    0 2px 4px rgba(20, 40, 80, .14),
+    0 6px 12px rgba(20, 40, 80, .1),
+    inset 0 0 0 1px rgba(255, 255, 255, .9),
+    inset 0 -4px 6px rgba(20, 86, 240, .09);
+}
+.lens-empty {
+  border: 1px dashed #d6d5d1;
+  background: var(--color-canvas);
+  box-shadow: none;
+  color: var(--color-muted);
+}
+.lens-empty::before,
+.lens-empty::after { display: none; }
+.lens-empty:hover {
+  border-color: var(--color-blue);
+  color: var(--color-blue);
+  background: var(--color-blue-light);
+  transform: none;
+  box-shadow: none;
+}
+
+/* 主页面统一内容宽度与左边界。宽度只在这里改（原先 860/1040/1024/整宽各写各的，
+   切页面时内容块会横向跳）。Layout 的 px-6/py-6 负责留白，页面不再自己加水平内边距 */
+.page-shell {
+  width: 100%;
+  max-width: 1040px;
+  margin-inline: auto;
+}
+
+/* 费曼旁听表扬：轻微弹入 + 绿色光晕散开，强烈但一次性 */
+@keyframes praise-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(.96);
+    box-shadow: 0 0 0 0 rgba(5, 150, 105, .22);
+  }
+  55% {
+    opacity: 1;
+    transform: translateY(0) scale(1.015);
+    box-shadow: 0 0 0 6px rgba(5, 150, 105, .08);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    box-shadow: 0 0 0 10px rgba(5, 150, 105, 0);
+  }
+}
+.praise-pop {
+  animation: praise-pop .55s cubic-bezier(.22, 1, .36, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .praise-pop { animation: none; }
+}
+
+/* 目录抽屉（原生 dialog）：遮罩 + 滚动不传到底下的页面 */
+dialog.note-drawer::backdrop {
+  background: rgb(0 0 0 / .2);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+dialog.note-drawer {
+  overscroll-behavior: contain;
 }

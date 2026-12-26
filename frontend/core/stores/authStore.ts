@@ -4,8 +4,12 @@ import { api, ApiError } from "@core/api/client";
 export interface AuthUser {
   id: number;
   email: string;
+  /** trial = 体验版（有额度）；vip = 兑换码解锁全部功能。老响应可能没有这个字段 */
+  plan?: "trial" | "vip" | string;
   /** 邮箱验证状态。邀请码阶段不挡登录，只影响横幅提示和找回密码的可靠性 */
   email_verified: boolean;
+  /** 站主（OWNER_USER_ID）：显示管理后台入口 */
+  is_owner?: boolean;
   created_at?: string | null;
 }
 
@@ -22,6 +26,7 @@ interface AuthState {
   clear: () => void;
   verifyEmail: (token: string) => Promise<void>;
   resendVerification: () => Promise<void>;
+  redeem: (code: string) => Promise<void>;
   forgotPassword: (email: string) => Promise<string>;
   resetPassword: (token: string, password: string) => Promise<void>;
 }
@@ -81,6 +86,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   resendVerification: async () => {
     await api.post("/api/auth/resend-verification");
+  },
+
+  redeem: async (code) => {
+    const user = await api.post<AuthUser>("/api/auth/redeem", { code });
+    set({ user });
   },
 
   forgotPassword: async (email) => {

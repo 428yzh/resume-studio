@@ -42,6 +42,27 @@ export interface SkillItem {
   level: "beginner" | "intermediate" | "advanced" | "expert";
 }
 
+/** 技能区块：输入是技能列表，description 是 AI 生成的文字描述（空则回退显示标签） */
+export interface SkillsData {
+  items: SkillItem[];
+  description: string;
+}
+
+/** 兼容旧数据（数组）与新形状（{items, description}） */
+export function normalizeSkillsData(raw: unknown): SkillsData {
+  const pick = (v: unknown): SkillItem[] =>
+    Array.isArray(v) ? (v.filter((it) => it && typeof it === "object") as SkillItem[]) : [];
+  if (Array.isArray(raw)) return { items: pick(raw), description: "" };
+  if (raw && typeof raw === "object") {
+    const r = raw as Record<string, unknown>;
+    return {
+      items: pick(r.items),
+      description: typeof r.description === "string" ? r.description : "",
+    };
+  }
+  return { items: [], description: "" };
+}
+
 /** 项目经验单条 */
 export interface ProjectItem {
   id: string;
@@ -74,7 +95,7 @@ export interface SectionMap {
   summary: SummaryData;
   experience: ExperienceItem[];
   education: EducationItem[];
-  skills: SkillItem[];
+  skills: SkillsData;
   projects: ProjectItem[];
   certifications: CertificationItem[];
   languages: LanguageItem[];
@@ -117,7 +138,7 @@ export const SECTION_FORM_CONFIGS: Record<string, SectionFormConfig> = {
   summary: {
     mode: "single",
     fields: [
-      { key: "content", label: "个人摘要", type: "textarea", placeholder: "简要介绍自己的职业背景和核心优势，3-5 句话", colSpan: 2 },
+      { key: "content", label: "个人摘要", type: "textarea", placeholder: "简要介绍自己的职业背景和核心优势，3-5 句话（支持 Markdown：一行一条，- 开头为列表，**加粗**）", colSpan: 2 },
     ],
   },
   experience: {
@@ -128,7 +149,7 @@ export const SECTION_FORM_CONFIGS: Record<string, SectionFormConfig> = {
       { key: "start_date", label: "开始时间", type: "date" },
       { key: "end_date", label: "结束时间", type: "date" },
       { key: "current", label: "至今在职", type: "checkbox", colSpan: 2 },
-      { key: "description", label: "工作描述", type: "textarea", placeholder: "按 STAR 法则描述工作内容和成果，量化数据", colSpan: 2 },
+      { key: "description", label: "工作描述", type: "textarea", placeholder: "按 STAR 法则描述工作内容和成果，量化数据（支持 Markdown：- 列表、**加粗**）", colSpan: 2 },
     ],
   },
   education: {
@@ -155,7 +176,7 @@ export const SECTION_FORM_CONFIGS: Record<string, SectionFormConfig> = {
       { key: "role", label: "角色", type: "text", placeholder: "前端负责人" },
       { key: "tech_stack", label: "技术栈", type: "text", placeholder: "React, TypeScript, Node.js" },
       { key: "url", label: "项目链接", type: "text", placeholder: "https://github.com/..." },
-      { key: "description", label: "项目描述", type: "textarea", placeholder: "项目背景、你的贡献、量化成果", colSpan: 2 },
+      { key: "description", label: "项目描述", type: "textarea", placeholder: "项目背景、你的贡献、量化成果（支持 Markdown：- 列表、**加粗**）", colSpan: 2 },
     ],
   },
   certifications: {
@@ -186,6 +207,7 @@ export function genId(): string {
 export function createDefaultContent(key: string): unknown {
   const config = SECTION_FORM_CONFIGS[key];
   if (!config) return "";
+  if (key === "skills") return { items: [], description: "" };
   if (config.mode === "array") return [];
   const obj: Record<string, string | boolean> = {};
   for (const f of config.fields) {

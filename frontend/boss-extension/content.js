@@ -1,5 +1,5 @@
 // Content Script — BOSS直聘 职位页面注入
-// 职责：注入"导入到 Resume Pro"按钮 + 匹配度浮标
+// 职责：注入"导入到 职树"按钮 + 匹配度浮标
 
 (function () {
   "use strict";
@@ -75,7 +75,7 @@
             <polyline points="7 10 12 15 17 10"/>
             <line x1="12" y1="15" x2="12" y2="3"/>
           </svg>
-          导入到 Resume Pro
+          导入到 职树
         </button>
       `;
       document.body.appendChild(container);
@@ -102,9 +102,9 @@
                 "_blank"
               );
             } else {
-              alert("导入失败，请确认 Resume Pro 已启动 (http://localhost:5173)");
+              alert("导入失败，请确认 职树 已启动 (http://localhost:5173)");
               if (btn) {
-                btn.textContent = "导入到 Resume Pro";
+                btn.textContent = "导入到 职树";
                 btn.disabled = false;
               }
             }

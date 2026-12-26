@@ -1,6 +1,6 @@
 import type { UnitScore } from "@core/models/quiz";
 import { tierOf } from "@core/models/skill";
-import { TIER_CLS } from "@web/components/ScoreMap";
+import { TIER_CLS } from "@web/components/tierStyles";
 
 /** 初测结果：每个图谱顶层单元的得分。未测 = 虚线（不是 0 分）。 */
 export default function AssessmentUnits({ units, score, correctCount, totalQuestions }: {

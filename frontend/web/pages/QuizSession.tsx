@@ -81,7 +81,7 @@ export default function QuizSession() {
         <div className="flex flex-wrap justify-center gap-3 mt-8" style={entrance(mounted, 0.2)}>
           <button
             onClick={() => {
-              if (!isAssessment) return navigate("/quiz");
+              if (!isAssessment) return navigate("/quiz/records");
               return navigate(currentSession.skill_id ? `/skills/${currentSession.skill_id}` : "/skills");
             }}
             className="bg-transparent text-ink border border-hairline rounded-full px-5 py-2 text-sm font-medium hover:bg-surface transition-all active:scale-95"
@@ -173,7 +173,7 @@ export default function QuizSession() {
           </p>
           <div className="flex gap-3">
             <button
-              onClick={() => navigate("/quiz")}
+              onClick={() => navigate("/quiz/records")}
               className="bg-transparent text-ink border border-hairline rounded-full px-5 py-2 text-sm font-medium hover:bg-surface transition-all active:scale-95"
             >
               退出

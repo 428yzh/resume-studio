@@ -1,6 +1,6 @@
 import type { Resume } from "@core/models/resume";
 import type { Sections } from "@core/models/section";
-import { SECTION_FORM_CONFIGS } from "@core/models/section";
+import { SECTION_FORM_CONFIGS, normalizeSkillsData } from "@core/models/section";
 import type { HeaderData, SummaryData, ExperienceItem, EducationItem, SkillItem, ProjectItem, CertificationItem, LanguageItem } from "@core/models/section";
 import type { JDAnalysis, GapAnalysis } from "@core/models/jd";
 
@@ -41,6 +41,10 @@ export function getOrderedSections(resume: Resume, templateSections: { key: stri
 /** 判断区块是否有内容 */
 export function sectionHasContent(sectionKey: string, data: unknown): boolean {
   if (!data) return false;
+  if (sectionKey === "skills") {
+    const s = normalizeSkillsData(data);
+    return s.items.length > 0 || s.description.trim().length > 0;
+  }
   const config = SECTION_FORM_CONFIGS[sectionKey];
   if (!config) return typeof data === "string" && data.trim().length > 0;
   if (config.mode === "array") return (data as unknown[]).length > 0;
@@ -50,102 +54,19 @@ export function sectionHasContent(sectionKey: string, data: unknown): boolean {
   });
 }
 
-/** 将结构化 sections 转为纯文本（用于 AI 润色） */
-export function resumeToPlainText(sections: Sections): string {
-  const parts: string[] = [];
-
-  const header = sections.header;
-  if (header) {
-    const info = [header.name, header.email, header.phone, header.location].filter(Boolean).join(" | ");
-    parts.push(
-      `[个人信息]\n${info}${header.title ? `\n意向职位：${header.title}` : ""}`
-    );
-  }
-
-  const summary = sections.summary;
-  if (summary?.content) {
-    parts.push(`[个人摘要]\n${summary.content}`);
-  }
-
-  const experience = sections.experience;
-  if (experience?.length) {
-    parts.push(
-      "[工作经历]\n" +
-        experience
-          .map(
-            (item) =>
-              `${item.company} - ${item.position} (${item.start_date || ""} ~ ${item.end_date || "至今"})\n${item.description}`
-          )
-          .join("\n\n")
-    );
-  }
-
-  const education = sections.education;
-  if (education?.length) {
-    parts.push(
-      "[教育背景]\n" +
-        education
-          .map(
-            (item) =>
-              `${item.school}${item.major ? ` - ${item.major}` : ""}${item.degree ? ` (${item.degree})` : ""}${item.start_date ? `\n${item.start_date} ~ ${item.end_date || ""}` : ""}`
-          )
-          .join("\n\n")
-    );
-  }
-
-  const skills = sections.skills;
-  if (skills?.length) {
-    parts.push("[技能清单]\n" + skills.map((s) => `${s.name} (${s.level || ""})`).join(", "));
-  }
-
-  const projects = sections.projects;
-  if (projects?.length) {
-    parts.push(
-      "[项目经验]\n" +
-        projects
-          .map(
-            (p) =>
-              `${p.name}${p.role ? ` - ${p.role}` : ""}${p.tech_stack ? `\n技术栈：${p.tech_stack}` : ""}${p.description ? `\n${p.description}` : ""}`
-          )
-          .join("\n\n")
-    );
-  }
-
-  const certs = sections.certifications;
-  if (certs?.length) {
-    parts.push(
-      "[证书与资质]\n" + certs.map((c) => `${c.name}${c.issuer ? ` - ${c.issuer}` : ""}${c.date ? ` (${c.date})` : ""}`).join("\n")
-    );
-  }
-
-  const langs = sections.languages;
-  if (langs?.length) {
-    parts.push("[语言能力]\n" + langs.map((l) => `${l.name} (${l.proficiency || ""})`).join(", "));
-  }
-
-  return parts.join("\n\n");
-}
-
 /** 计算简历完成度百分比 */
 export function calculateResumeProgress(resume: Resume, requiredKeys: string[]): number {
   if (!requiredKeys.length) return 0;
-  const filled = requiredKeys.filter((key) => {
-    const content = resume.sections[key];
-    if (!content) return false;
-    // Array-type (experience, education, etc.): check if any entry exists
-    if (Array.isArray(content)) return content.length > 0;
-    // Object-type (header, summary): check if at least one field has value
-    if (typeof content === "object") return Object.values(content as Record<string, unknown>).some((v) => String(v).trim().length > 0);
-    return String(content).trim().length > 10;
-  });
+  const filled = requiredKeys.filter((key) => sectionHasContent(key, resume.sections[key]));
   return Math.round((filled.length / requiredKeys.length) * 100);
 }
 
 /** JD-Gap analysis: compare resume skills against JD tech stack */
 export function computeGaps(sections: Sections, analysis: JDAnalysis): GapAnalysis {
+  const skillItems = normalizeSkillsData(sections.skills).items;
   // Extract skill names from the resume's skills section
   const resumeSkillNames = new Set(
-    (sections.skills || []).map((s) => s.name.toLowerCase().trim()),
+    skillItems.map((s) => s.name.toLowerCase().trim()),
   );
 
   // Also extract tech mentions from experience descriptions
@@ -166,7 +87,7 @@ export function computeGaps(sections: Sections, analysis: JDAnalysis): GapAnalys
     const inExperience = !inSkillList && experienceText.includes(techName);
 
     if (inSkillList) {
-      const resumeSkill = (sections.skills || []).find(
+      const resumeSkill = skillItems.find(
         (s) => s.name.toLowerCase().trim() === techName,
       );
       matched.push({
@@ -264,14 +185,17 @@ function migrateLegacySections(sections: Record<string, string>): Sections {
         ];
         break;
       case "skills":
-        result.skills = val
-          .split("\n")
-          .filter(Boolean)
-          .map((name, i) => ({
-            id: `migrated_${i + 1}`,
-            name: name.trim(),
-            level: "intermediate" as const,
-          }));
+        result.skills = {
+          items: val
+            .split("\n")
+            .filter(Boolean)
+            .map((name, i) => ({
+              id: `migrated_${i + 1}`,
+              name: name.trim(),
+              level: "intermediate" as const,
+            })),
+          description: "",
+        };
         break;
       default: {
         // projects, certifications, languages — put whole text as first entry description
@@ -300,6 +224,17 @@ function migrateLegacySections(sections: Record<string, string>): Sections {
 export function ensureSections(resume: Resume): Resume {
   if (isLegacyFormat(resume.sections)) {
     return { ...resume, sections: migrateLegacySections(resume.sections as unknown as Record<string, string>) };
+  }
+  // skills 旧数据是数组（PDF 导入 / 历史简历），统一归一成 { items, description }
+  const rawSkills = resume.sections.skills as unknown;
+  const alreadyNormalized =
+    !!rawSkills &&
+    !Array.isArray(rawSkills) &&
+    typeof rawSkills === "object" &&
+    Array.isArray((rawSkills as Record<string, unknown>).items) &&
+    typeof (rawSkills as Record<string, unknown>).description === "string";
+  if (rawSkills !== undefined && !alreadyNormalized) {
+    return { ...resume, sections: { ...resume.sections, skills: normalizeSkillsData(rawSkills) } };
   }
   return resume;
 }

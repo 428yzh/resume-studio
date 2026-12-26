@@ -1,23 +1,22 @@
-import { Fragment, useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { useSkillStore } from "@core/stores/skillStore";
-import { useQuizStore } from "@core/stores/quizStore";
+import { useAuthStore } from "@core/stores/authStore";
+import { loadLastUnit } from "@core/services/lastUnit";
+import { DEMO_SKILLS } from "@core/demo/demoContent";
+import { useLoginPrompt } from "@web/hooks/useLoginPrompt";
 import ConfirmDialog from "@web/components/ConfirmDialog";
 import LearningPanel from "@web/components/LearningPanel";
 import KnowledgeGraph from "@web/components/KnowledgeGraph";
-import ScoreMap from "@web/components/ScoreMap";
-import SkillStatusChip from "@web/components/SkillStatusChip";
+import SelfAssessmentSheet from "@web/components/SelfAssessmentSheet";
+import SkillLens from "@web/components/SkillLens";
+import CategoryBoard from "@web/components/CategoryBoard";
 import { GridIcon } from "@web/components/EmptyIcons";
 import { api } from "@core/api/client";
-import { findNodes, unitKeyOf, type Skill, type GraphNode } from "@core/models/skill";
+import { scoreLabel, evidenceLabel, type Skill, type GraphNode, type KnowledgeGraph as GraphData } from "@core/models/skill";
 import type { Question } from "@core/models/quiz";
 import { exportQuestionsToPDF } from "@core/services/pdfService";
-import { calculateAllStepScores, calculateStepScore, findCornell } from "@core/services/scoring";
-import AIErrorBox from "@web/components/AIErrorBox";
-import ElapsedTime from "@web/components/ElapsedTime";
 import LoadingDots from "@web/components/LoadingDots";
-import { isUnavailable, hasUnavailableField } from "@core/services/aiDegrade";
-import { cacheGetJSON, topicsCacheKey } from "@core/services/localCache";
 import { useEntrance, entrance } from "@web/hooks/useEntrance";
 
 function EditSkillModal({
@@ -28,13 +27,14 @@ function EditSkillModal({
 }: {
   skill: Skill;
   onClose: () => void;
-  onSave: (data: { name: string; category: string; proficiency: number | null; notes: string }) => Promise<void>;
+  onSave: (data: { name: string; category: string; notes: string }) => Promise<void>;
   categories: string[];
 }) {
   const [name, setName] = useState(skill.name);
   const [category, setCategory] = useState(skill.category);
-  const [proficiency, setProficiency] = useState(skill.proficiency);
   const [notes, setNotes] = useState(skill.notes);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[oklch(12%_0.008_250)]/40" onClick={onClose}>
@@ -52,229 +52,55 @@ function EditSkillModal({
             </select>
           </div>
           <div>
-            <label className="text-xs text-muted block mb-1">自评熟练度</label>
-            <div className="flex items-center gap-3">
-              <input type="range" min={0} max={100} value={proficiency ?? 0} onChange={(e) => setProficiency(Number(e.target.value))} className="flex-1" />
-              <span className="text-xs text-muted w-12 text-right">{proficiency === null ? "未验证" : `${proficiency}%`}</span>
-            </div>
-          </div>
-          <div>
             <label className="text-xs text-muted block mb-1">备注</label>
             <textarea value={notes} onChange={(e) => setNotes(e.target.value)} className="w-full border border-hairline rounded-lg px-3 py-2 text-sm outline-none focus:border-blue resize-none" rows={3} />
           </div>
         </div>
+        {err && <p className="text-xs text-red bg-red/5 border border-red/20 rounded-lg px-3 py-2 mt-3">{err}</p>}
         <div className="flex justify-end gap-2 mt-5">
           <button onClick={onClose} className="bg-transparent text-ink border border-hairline rounded-full px-4 py-2 text-sm font-medium hover:bg-surface transition-colors">取消</button>
-          <button onClick={() => onSave({ name, category, proficiency, notes })} className="bg-blue text-white rounded-full px-4 py-2 text-sm font-medium hover:bg-blue/90 transition-colors">保存</button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/* ── 卡片上的三个小组件。必须定义在 SkillLibrary() 外面 ──
-   写在组件体内的话，父级每次重渲染都会生成新的函数对象 = 新的组件类型，
-   React 把整张网格卸载重挂 —— 卡片的入场动画（opacity:0 → fade-in）跟着重播，
-   看起来「整页在刷新」。实测触发：康奈尔笔记打字 → 400ms 自动保存 → store set。 */
-function getProficiencyColor(value: number | null) {
-  if (value === null) return "bg-surface text-muted";
-  if (value >= 80) return "bg-green text-green";
-  if (value >= 60) return "bg-blue text-blue";
-  if (value >= 40) return "bg-amber text-amber";
-  return "bg-surface text-muted";
-}
-
-/* ── Animated counter ── */
-function AnimatedProficiency({ value }: { value: number }) {
-  const [display, setDisplay] = useState(value);
-  const prevRef = useRef(value);
-
-  useEffect(() => {
-    const from = prevRef.current;
-    const to = value;
-    if (from === to) { setDisplay(to); return; }
-
-    const duration = 600;
-    const start = performance.now();
-
-    const tick = (now: number) => {
-      const elapsed = now - start;
-      const progress = Math.min(elapsed / duration, 1);
-      // Ease-out cubic
-      const eased = 1 - Math.pow(1 - progress, 3);
-      setDisplay(Math.round(from + (to - from) * eased));
-      if (progress < 1) requestAnimationFrame(tick);
-    };
-
-    prevRef.current = to;
-    requestAnimationFrame(tick);
-  }, [value]);
-
-  return <span>{display}</span>;
-}
-
-/* ── Isolated slider component to prevent table re-render on drag ── */
-function ProficiencySlider({ skill: sk }: { skill: Skill }) {
-  const [val, setVal] = useState<number | null>(sk.proficiency);
-  useEffect(() => setVal(sk.proficiency), [sk.proficiency]);
-
-  const commit = async () => {
-    if (val === null) return; // 没拖过就不写，别把「未验证」变成一个数字
-    try {
-      await api.put(`/api/skills/${sk.id}`, { proficiency: val });
-      const { skills } = useSkillStore.getState();
-      useSkillStore.setState({ skills: skills.map((s) => s.id === sk.id ? { ...s, proficiency: val } : s) });
-    } catch {}
-  };
-
-  return (
-    <div className="flex items-center gap-3 max-w-[180px]" onClick={(e) => e.stopPropagation()}>
-      <input
-        type="range" min={0} max={100}
-        value={val ?? 0}
-        title={val === null ? "拖动即表示自评（未经验证，只是你的预测）" : "自评熟练度（未经验证）"}
-        onChange={(e) => setVal(Number(e.target.value))}
-        onMouseUp={commit}
-        onTouchEnd={commit}
-        className="flex-1"
-      />
-      {val === null
-        ? <span className="text-xs font-medium text-muted whitespace-nowrap">未验证</span>
-        : (
-          <span className={`text-xs font-medium ${getProficiencyColor(val).split(" ")[1]}`}>
-            <AnimatedProficiency value={val} />%
-          </span>
-        )}
-    </div>
-  );
-}
-
-/* ── 技能卡片：回答三件事 —— 图谱长全了没 / 哪块虚 / 要练几步 ── */
-function SkillCard({ skill, expanded, delay, generatingGraph, assessing, assessError, onToggle, onGenerateGraph, onAssess, onEdit, onDelete }: {
-  skill: Skill;
-  expanded: boolean;
-  delay: number;
-  generatingGraph: boolean;
-  assessing: boolean;
-  assessError: string | null;
-  onToggle: () => void;
-  onGenerateGraph: () => void;
-  onAssess: () => void;
-  onEdit: () => void;
-  onDelete: () => void;
-}) {
-  const navigate = useNavigate();
-  const catStyle =
-    skill.category === "前端" ? "bg-blue-light text-blue" :
-    skill.category === "后端" ? "bg-green/10 text-green" :
-    skill.category === "数据库" ? "bg-amber/10 text-amber" :
-    "bg-surface text-slate";
-  const summary = skill.graph_summary ?? null;
-  const pct = summary?.total ? Math.round((summary.tested / summary.total) * 100) : null;
-
-  return (
-    <div
-      onClick={onToggle}
-      data-testid="skill-card"
-      style={{ opacity: 0, animation: `fade-in 0.3s ease-out ${0.12 + 0.04 * delay}s forwards` }}
-      className={`bg-canvas rounded-xl border p-5 cursor-pointer transition-colors ${
-        expanded ? "border-blue/40" : "border-hairline hover:border-blue/30"
-      }`}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h3 className="font-semibold text-ink truncate">{skill.name}</h3>
-          <div className="flex items-center gap-2 mt-1">
-            {skill.category && (
-              <span className={`text-[11px] rounded-full px-2 py-0.5 font-medium ${catStyle}`}>{skill.category}</span>
-            )}
-            {skill.source && <span className="text-[11px] text-muted">{skill.source}</span>}
-          </div>
-        </div>
-        <SkillStatusChip summary={skill.graph_summary} />
-      </div>
-
-      {/* 图谱覆盖率（设计 4.1）：覆盖率衡量「测没测过」，和有假分数的嫌疑对冲（结论 15）。
-          数字来自列表接口现算的 graph_summary —— 展开才 GET /graph，卡片正面等不起 */}
-      <div className="mt-4">
-        <div className="flex items-center gap-2">
-          <span className="flex-1 h-1.5 rounded-full bg-surface overflow-hidden">
-            <span className="block h-full rounded-full bg-blue transition-all duration-500" style={{ width: `${pct ?? 0}%` }} />
-          </span>
-          <span className="text-xs font-semibold text-slate tabular-nums w-9 text-right">
-            {pct === null ? "—" : `${pct}%`}
-          </span>
-        </div>
-        <div className="text-[11px] text-muted mt-1.5">
-          {summary
-            ? `图谱覆盖率 · ${summary.total} 个可测知识点里测了 ${summary.tested} 个`
-            : skill.has_graph ? "图谱覆盖率 · 加载中…" : "还没生成图谱"}
-        </div>
-        {summary && (
-          <div className="text-[11px] text-muted mt-0.5">
-            {summary.total} 个知识点 · {summary.units} 个学习单元
-            {summary.lowest && (
-              <> · 最低的一块：<span className="text-slate">{summary.lowest.title} {summary.lowest.score}</span></>
-            )}
-          </div>
-        )}
-      </div>
-
-      <p className="text-xs text-slate mt-3 leading-relaxed line-clamp-2">{skill.notes || "—"}</p>
-
-      <div className="flex items-center gap-3 mt-3" onClick={(e) => e.stopPropagation()}>
-        {/* 已生成就不给重新生成：节点 id 是分数落点和笔记归属的锚，重生成会把它们全冲掉 */}
-        {!skill.has_graph && (
           <button
-            onClick={onGenerateGraph}
-            disabled={generatingGraph}
-            title="AI 按技能备注生成知识图谱，再据此切分成学习单元"
-            className="bg-blue text-white rounded-full px-3.5 py-1.5 text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            {generatingGraph ? "生成中…" : "生成图谱"}
-          </button>
-        )}
-        {/* 初测只对有图谱的技能开放：单元分要落回图谱顶层节点，没图谱无处可落 */}
-        {skill.has_graph && (
-          <button
-            onClick={onAssess}
-            disabled={assessing}
-            title="12 道选择题快速摸底，约 10 分钟，按图谱单元出分"
-            className="bg-blue text-white rounded-full px-3.5 py-1.5 text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            {assessing ? "出题中…" : "初测"}
-          </button>
-        )}
-        <button
-          onClick={() => navigate(`/skills/${skill.id}`)}
-          className="bg-blue-light text-blue rounded-full px-3.5 py-1.5 text-xs font-semibold hover:bg-blue-light/70 transition-colors"
-        >
-          打开工作台
-        </button>
-        <button onClick={onEdit} className="text-xs text-slate hover:text-blue transition-colors">编辑</button>
-        <button onClick={onDelete} className="text-xs text-red/60 hover:text-red transition-colors ml-auto">删除</button>
+            onClick={async () => {
+              setSaving(true);
+              setErr("");
+              try {
+                await onSave({ name, category, notes });
+              } catch (e) {
+                // 改名与创建走同一套查重，409 在这里显示（否则保存按钮静默无反应）
+                setErr((e as Error).message);
+              } finally {
+                setSaving(false);
+              }
+            }}
+            disabled={saving}
+            className="bg-blue text-white rounded-full px-4 py-2 text-sm font-medium hover:bg-blue/90 transition-colors disabled:opacity-50"
+          >{saving ? "保存中…" : "保存"}</button>
+        </div>
       </div>
-      {assessError && <p className="text-[11px] text-red mt-2">{assessError}</p>}
     </div>
   );
 }
 
 export default function SkillLibrary() {
   const navigate = useNavigate();
-  const { skills, resources, questions, learningPlan, learningPlanSkillId, loadingPlan, planStartedAt, loading, error, fetchSkills, addSkill, updateSkill, deleteSkill, fetchResources, addResource, updateResource, deleteResource, fetchQuestions, addQuestion, updateQuestion, deleteQuestion, fetchLearningPlan, generateLearningPlan, knowledgeGraph, graphSkillId, fetchGraph, generateGraph, notes, fetchNotes, fetchProgress, setUnitProgress } = useSkillStore();
-  const [activeCategory, setActiveCategory] = useState("全部");
+  const user = useAuthStore((s) => s.user);
+  const { promptLogin, loginDialog } = useLoginPrompt();
+  const { skills, resources, questions, learningPlan, learningPlanSkillId, loading, fetchSkills, addSkill, updateSkill, deleteSkill, moveSkillToCategory, renameCategory, fetchResources, addResource, updateResource, deleteResource, fetchQuestions, addQuestion, updateQuestion, deleteQuestion, fetchLearningPlan, knowledgeGraph, graphSkillId, fetchGraph, generateGraph, saveSelfAssessment } = useSkillStore();
+  const [sortMode, setSortMode] = useState<"recent" | "untested" | "category">("recent");
+  // 「按分类」看板里手工新建的空分类：分类本身由 skill.category 派生，空分类只能本地存
+  const [extraCats, setExtraCats] = useState<string[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [editingSkill, setEditingSkill] = useState<Skill | null>(null);
   const [expandedSkill, setExpandedSkill] = useState<number | null>(null);
-  // 正在生成图谱的技能 id。store 的 loadingGraph 是全局的，卡片需要知道是不是「自己」在转
   const [graphFor, setGraphFor] = useState<number | null>(null);
-  const [assessFor, setAssessFor] = useState<number | null>(null);
-  const [assessErr, setAssessErr] = useState<{ id: number; msg: string } | null>(null);
-  // 图谱区的两种读法：掌握度 = 分数地图（带分带档），结构 = 网状图（只画结构，不带分）
-  const [graphView, setGraphView] = useState<"mastery" | "structure">("mastery");
-  // 正在出题的单元（key = skillId-step）与它的错误；按 key 显示，不然每张步骤卡都会挂同一条错误
-  const [quizBusy, setQuizBusy] = useState<string | null>(null);
-  const [quizErr, setQuizErr] = useState<{ key: string; msg: string } | null>(null);
+  // 知识图谱缩图放大：点列表里的圆不再直接进工作台，先看大图再决定
+  const [previewSkill, setPreviewSkill] = useState<Skill | null>(null);
+  /** 自测抽屉：在列表页就地评，不跳工作台 */
+  const [assessSkill, setAssessSkill] = useState<Skill | null>(null);
+  // 行里那颗图谱缩图要顶层节点才画得出来 —— 列表接口只给 graph_summary，展开才 GET /graph。
+  // 每技能拉一次、按 id 缓存，失败的下次重试
+  const [lensGraphs, setLensGraphs] = useState<Record<number, GraphData>>({});
+  const lensAsked = useRef<Set<number>>(new Set());
   // 新建时不带 proficiency：没自评过就存 NULL，用一个预填的 50 冒充自评是假数据
   const [formData, setFormData] = useState({ name: "", category: "前端", notes: "" });
   const [formError, setFormError] = useState("");
@@ -286,11 +112,12 @@ export default function SkillLibrary() {
   const [editQuestionData, setEditQuestionData] = useState({ question: "", answer: "", difficulty: "medium" });
   const [deleteSkillTarget, setDeleteSkillTarget] = useState<number | null>(null);
   const [quizQs, setQuizQs] = useState<Record<number, Question[]>>({});
+  /** 展开区里点开的那一道题（id）；每题可看完整题干 + 选项 + 答案 */
+  const [openQuestionId, setOpenQuestionId] = useState<number | null>(null);
+  /** 默认只列 5 道，点「展开全部」看剩下的 */
+  const [showAllQuestions, setShowAllQuestions] = useState(false);
   const [deleteResourceTarget, setDeleteResourceTarget] = useState<{ skillId: number; id: number; title: string } | null>(null);
   const [deleteQuestionTarget, setDeleteQuestionTarget] = useState<{ skillId: number; id: number; question: string } | null>(null);
-  // 学习计划的现状描述 / 掌握程度按技能隔离，避免跨技能残留
-  const [learningPlanLevel, setLearningPlanLevel] = useState<Record<number, string>>({});
-  const [priorUnderstanding, setPriorUnderstanding] = useState<Record<number, string>>({});
   const [learningPanel, setLearningPanel] = useState<{
     open: boolean;
     skillId: number;
@@ -300,86 +127,166 @@ export default function SkillLibrary() {
     /** 本单元分到的图谱块，从展开技能时拉到的树里切出来 */
     block: GraphNode[];
   } | null>(null);
-  const [completedSteps, setCompletedSteps] = useState<Record<number, Record<number, boolean>>>({});
-  const [stepKeywords, setStepKeywords] = useState<Record<string, string[]>>({});
-  const [stepScores, setStepScores] = useState<Record<number, Record<number, number>>>({});
-  const [refreshKey, setRefreshKey] = useState(0);
   const { mounted } = useEntrance();
 
   useEffect(() => {
-    fetchSkills();
-  }, []);
-
-  /* Recalculate step scores when learningPlan loads for the expanded skill.
-     笔记已搬服务端，分数得等笔记拉回来才能算 */
-  useEffect(() => {
-    if (!expandedSkill || !learningPlan || !learningPlan.steps.length) return;
-    let alive = true;
-    (async () => {
-      const fetched = await fetchNotes(expandedSkill);
-      if (!alive) return; // 展开切到别的技能了，别拿旧结果覆盖
-      const result = calculateAllStepScores(fetched, learningPlan.steps);
-      const scoresMap: Record<number, number> = {};
-      result.stepScores.forEach((s) => { scoresMap[s.step] = s.score; });
-      setStepScores((prev) => ({ ...prev, [expandedSkill]: scoresMap }));
-    })();
-    return () => { alive = false; };
-  }, [learningPlan, expandedSkill, fetchNotes]);
-
-  /* 学习步骤完成勾选：服务端按 unit_key 存（和图谱节点同一个锚）。
-     浏览器里的老 learning_completed_* 认领一次后删键。 */
-  useEffect(() => {
-    if (!expandedSkill || !learningPlan || learningPlanSkillId !== expandedSkill) return;
-    let alive = true;
-    (async () => {
-      let units = await fetchProgress(expandedSkill);
-      if (!alive) return;
-      try {
-        const raw = localStorage.getItem(`learning_completed_${expandedSkill}`);
-        if (raw) {
-          const legacy = JSON.parse(raw) as Record<string, boolean>;
-          for (const s of learningPlan.steps) {
-            const uk = unitKeyOf(s);
-            if (legacy[String(s.step)] && !units.includes(uk)) {
-              units = await setUnitProgress(expandedSkill, uk, true);
-              if (!alive) return;
-            }
-          }
-          localStorage.removeItem(`learning_completed_${expandedSkill}`);
-        }
-      } catch { /* 坏格式就扔掉 */ }
-      if (!alive) return;
-      const map: Record<number, boolean> = {};
-      learningPlan.steps.forEach((s) => { map[s.step] = units.includes(unitKeyOf(s)); });
-      setCompletedSteps((prev) => ({ ...prev, [expandedSkill]: map }));
-    })();
-    return () => { alive = false; };
-  }, [expandedSkill, learningPlan, learningPlanSkillId, fetchProgress, setUnitProgress]);
-
-  /* 步骤卡上的知识点标签：单元概述生成时缓存在服务端，并行取回来展示 */
-  useEffect(() => {
-    if (!expandedSkill || !learningPlan || learningPlanSkillId !== expandedSkill) return;
-    let alive = true;
-    (async () => {
-      const entries = await Promise.all(learningPlan.steps.map(async (s) => {
-        const kws = await cacheGetJSON<string[]>(topicsCacheKey(expandedSkill, s.step));
-        return [`${expandedSkill}-${s.step}`, Array.isArray(kws) ? kws : []] as const;
-      }));
-      if (!alive) return;
-      setStepKeywords((prev) => {
-        const next = { ...prev };
-        entries.forEach(([k, v]) => { next[k] = v; });
-        return next;
+    if (!user) {
+      // 游客：只展示示例卡片，不发请求（展开、编辑、生成图谱都要登录）
+      useSkillStore.setState({ skills: DEMO_SKILLS, loading: false, error: null });
+      return;
+    }
+    // 登录后清掉示例，换成账号里的真实数据
+    if (useSkillStore.getState().skills.some((s) => s.id < 0)) {
+      useSkillStore.setState({
+        skills: [], resources: [], questions: [], learningPlan: null, knowledgeGraph: null,
       });
-    })();
-    return () => { alive = false; };
-  }, [expandedSkill, learningPlan, learningPlanSkillId]);
+    }
+    fetchSkills();
+  }, [user, fetchSkills]);
 
-  const filteredSkills = activeCategory === "全部"
-    ? skills
-    : skills.filter((s) => s.category === activeCategory);
+  // 手工新建的空分类按用户隔离存本地；游客没有本地分类
+  useEffect(() => {
+    if (!user) { setExtraCats([]); return; }
+    try {
+      const raw = localStorage.getItem(`skillcats__u${user.id}`);
+      setExtraCats(raw ? (JSON.parse(raw) as string[]) : []);
+    } catch { setExtraCats([]); }
+  }, [user]);
+
+  /* 行里的图谱缩图：列表接口只给 graph_summary，树得按技能各拉一次（顶部 4-6 个点而已）。
+     ponytail: 一人十几个技能 = 十几个并发 GET /graph，本地够用；真嫌慢再加一个只带
+     顶层节点的列表接口，别现在动。 */
+  useEffect(() => {
+    if (!user) return;
+    for (const s of skills) {
+      if (!s.has_graph || s.id < 0 || lensAsked.current.has(s.id)) continue;
+      lensAsked.current.add(s.id);
+      api.get<GraphData>(`/api/skills/${s.id}/graph`)
+        .then((g) => setLensGraphs((prev) => ({ ...prev, [s.id]: g })))
+        .catch(() => { lensAsked.current.delete(s.id); });
+    }
+  }, [skills, user]);
+
+  const filteredSkills = useMemo(() => {
+    const list = [...skills];
+    // 「已掌握比例」，没自测的当作 -1（单独一档）
+    const ratio = (s: Skill) => {
+      const g = s.graph_summary;
+      if (!g || !g.total) return -1;
+      return (g.mastered ?? 0) / g.total;
+    };
+    const time = (s: Skill) => new Date(s.updated_at || s.created_at).getTime() || 0;
+    if (sortMode === "untested") {
+      // 还没自测的：分母 0
+      return list
+        .filter((s) => ratio(s) < 0)
+        .sort((a, b) => a.name.localeCompare(b.name, "zh"));
+    }
+    if (sortMode === "category") {
+      return list.sort((a, b) => (a.category || "").localeCompare(b.category || "", "zh") || ratio(a) - ratio(b));
+    }
+    // 「最近更新」= 已生成图谱 或 已学习过（有学习计划 / 勾过完成单元）的技能
+    return list
+      .filter((s) => s.has_graph || s.has_plan)
+      .sort((a, b) => time(b) - time(a));
+  }, [skills, sortMode]);
 
   const allCategories = ["全部", ...new Set(skills.map((s) => s.category).filter(Boolean))];
+
+  // 「按分类」看板：分类名 = 技能上出现过的分类 ∪ 本地新建的空分类
+  const categoryNames = useMemo(() => {
+    const base = skills.map((s) => s.category || "未分类");
+    return [...new Set([...base, ...extraCats])];
+  }, [skills, extraCats]);
+  const categoryGroups = useMemo(() => {
+    const map = new Map<string, Skill[]>();
+    for (const name of categoryNames) map.set(name, []);
+    for (const s of skills) {
+      const name = s.category || "未分类";
+      if (!map.has(name)) map.set(name, []);
+      map.get(name)!.push(s);
+    }
+    return [...map.entries()].map(([name, list]) => ({ name, skills: list }));
+  }, [skills, categoryNames]);
+
+  const saveExtraCats = (next: string[]) => {
+    setExtraCats(next);
+    if (user) localStorage.setItem(`skillcats__u${user.id}`, JSON.stringify(next));
+  };
+  const handleAddCategory = (name: string) => {
+    if (!categoryNames.includes(name)) saveExtraCats([...extraCats, name]);
+  };
+  const handleRenameCategory = async (from: string, to: string) => {
+    saveExtraCats(extraCats.map((c) => (c === from ? to : c)));
+    try { await renameCategory(from, to); } catch { /* store 里已记错误 */ }
+  };
+  const handleMoveSkill = async (id: number, toCat: string) => {
+    try { await moveSkillToCategory(id, toCat === "未分类" ? "" : toCat); } catch { /* store 里已记错误 */ }
+  };
+  const openSkillFromBoard = (s: Skill) => {
+    if (!user) return promptLogin();
+    navigate(`/skills/${s.id}`);
+  };
+
+  // 页头摘要和筛选计数都从这一份数出来（设计稿 .summary / .filter .n），别在 JSX 里各算一遍
+  const noGraphCount = skills.filter((s) => !s.has_graph).length;
+  // 分母按「已自测」算：没自测的子点既不算掌握也不算没掌握
+  const coverAssessed = skills.reduce((a, s) => a + (s.graph_summary?.total ?? 0), 0);
+  const coverAll = skills.reduce((a, s) => a + (s.graph_summary?.total_all ?? s.graph_summary?.total ?? 0), 0);
+  const coverMastered = skills.reduce((a, s) => a + (s.graph_summary?.mastered ?? 0), 0);
+  const coverVerified = skills.reduce((a, s) => a + (s.graph_summary?.tested ?? 0), 0);
+  const scoredSkills = skills.filter((s) => s.graph_summary?.score != null);
+  const avgScore = scoredSkills.length
+    ? Math.round(scoredSkills.reduce((a, s) => a + (s.graph_summary?.score ?? 0), 0) / scoredSkills.length)
+    : null;
+  const masteredPct = coverAssessed ? Math.round((coverMastered / coverAssessed) * 100) : 0;
+  const skillRatio = (s: Skill) => {
+    const g = s.graph_summary;
+    if (!g || !g.total) return -1;
+    return (g.mastered ?? 0) / g.total;
+  };
+  // 继续学习：最后打开的单元没学完就回它；学完了就用该技能第一个没学完的单元
+  const resumeTarget = (s: Skill) => {
+    const last = loadLastUnit(user?.id, s.id);
+    const done = s.graph_summary?.done_units ?? [];
+    if (last && !done.includes(last.step)) return last;
+    return s.graph_summary?.next_unit ?? null;
+  };
+
+  // 「最近在学」= 有图谱、最近动过的那个技能
+  const recentSkill =
+    [...skills]
+      .filter((s) => s.has_graph)
+      .sort(
+        (a, b) =>
+          new Date(b.updated_at || b.created_at).getTime() -
+          new Date(a.updated_at || a.created_at).getTime(),
+      )[0] ?? null;
+
+  // 最近在学的技能学完了 → 按风险（掌握比例最低）换一个技能；都学完了 → 提示生成新图谱
+  let focusSkill = recentSkill;
+  let focusNext = recentSkill ? resumeTarget(recentSkill) : null;
+  if (recentSkill && !focusNext) {
+    const alt = skills
+      .filter((s) => s.id !== recentSkill.id && s.has_graph && resumeTarget(s))
+      .sort((a, b) => skillRatio(a) - skillRatio(b))[0];
+    if (alt) {
+      focusSkill = alt;
+      focusNext = resumeTarget(alt);
+    } else {
+      const noGraph = skills.find((s) => !s.has_graph);
+      if (noGraph) {
+        focusSkill = noGraph;
+        focusNext = null;
+      }
+    }
+  }
+  const focusNeedsGraph = !!focusSkill && !focusSkill.has_graph;
+  const previewGraph = previewSkill
+    ? (lensGraphs[previewSkill.id] ?? (graphSkillId === previewSkill.id ? knowledgeGraph : null))
+    : null;
+  const btnSecondary = "rounded-full border border-hairline bg-canvas px-[15px] py-2 text-[13px] text-ink transition-colors hover:border-[#dededb] hover:bg-surface active:scale-95";
+  const btnPrimary = "rounded-full bg-blue px-[17px] py-[9px] text-[13.5px] font-semibold text-white transition-all hover:bg-blue/90 active:scale-95";
 
   const handleAdd = async () => {
     // 备注必填：它是出题时唯一的技能语境（见 backend _skill_context）。
@@ -396,114 +303,24 @@ export default function SkillLibrary() {
     }
   };
 
-  const handleEdit = async (skill: Skill, data: { name: string; category: string; proficiency: number | null; notes: string }) => {
+  const handleEdit = async (skill: Skill, data: { name: string; category: string; notes: string }) => {
     await updateSkill(skill.id, data);
     setEditingSkill(null);
   };
-
-  const handleProficiencyChange = async (skill: Skill, value: number) => {
-    await updateSkill(skill.id, { proficiency: value });
-  };
-
-  const isStepCompleted = useCallback((skillId: number, step: number) => {
-    return completedSteps[skillId]?.[step] ?? false;
-  }, [completedSteps]);
-
-  const getStepScore = useCallback((skillId: number, step: number): number => {
-    // 手动标记完成的步骤直接满分
-    if (completedSteps[skillId]?.[step]) return 100;
-    return stepScores[skillId]?.[step] ?? 0;
-  }, [stepScores, completedSteps]);
-
-  const toggleStepComplete = useCallback((skillId: number, step: number) => {
-    const isCurrentlyDone = !!completedSteps[skillId]?.[step];
-    const newDone = !isCurrentlyDone;
-
-    // 标记完成 → 满分；取消标记 → 重新从笔记算分
-    if (newDone) {
-      setStepScores((prev) => ({
-        ...prev,
-        [skillId]: { ...(prev[skillId] || {}), [step]: 100 },
-      }));
-    } else {
-      const stepObj = useSkillStore.getState().learningPlan?.steps.find((s) => s.step === step);
-      const cornell = stepObj ? findCornell(notes, unitKeyOf(stepObj)) : null;
-      const score = cornell ? calculateStepScore(cornell).score : 0;
-      setStepScores((prev) => ({
-        ...prev,
-        [skillId]: { ...(prev[skillId] || {}), [step]: score },
-      }));
-    }
-
-    setCompletedSteps((prev) => ({
-      ...prev,
-      [skillId]: { ...prev[skillId], [step]: newDone },
-    }));
-
-    // 勾选状态存服务端：换设备也还在。unit_key 跟笔记同一个归属锚
-    const stepObj = useSkillStore.getState().learningPlan?.steps.find((s) => s.step === step);
-    const unitKey = stepObj ? unitKeyOf(stepObj) : `step${step}`;
-    void setUnitProgress(skillId, unitKey, newDone).then((units) => {
-      const plan = useSkillStore.getState().learningPlan;
-      if (!plan) return;
-      const map: Record<number, boolean> = {};
-      plan.steps.forEach((s) => { map[s.step] = units.includes(unitKeyOf(s)); });
-      setCompletedSteps((prev) => ({ ...prev, [skillId]: map }));
-    }).catch(() => { /* 保存失败保留乐观状态，下次勾选再存 */ });
-  }, [completedSteps, setUnitProgress]);
 
   const handleAddResourceFromTopic = async (skillId: number, title: string, url?: string) => {
     await addResource(skillId, { title, url: url || "", type: "article" });
   };
 
-  const handleExportMarkdown = useCallback(
-    (skillId: number, skillName: string) => {
-      const plan = learningPlan;
-      if (!plan) return;
-
-      const completed = completedSteps[skillId] || {};
-
-      let md = `# 学习计划：${skillName}\n\n`;
-      md += `**掌握程度**：${plan.required_level}\n\n`;
-      md += `---\n\n`;
-
-      plan.steps.forEach((step) => {
-        const done = completed[step.step];
-        md += `## 步骤 ${step.step}：${step.title}（${step.estimated_hours}h）\n\n`;
-        md += `**状态**：${done ? "✅ 已完成" : "⬜ 未完成"}\n\n`;
-        md += `### 学习内容\n${step.description}\n\n`;
-
-        md += `---\n\n`;
-      });
-
-      if (plan.milestones.length > 0) {
-        md += `## 学习目标\n\n`;
-        plan.milestones.forEach((m) => {
-          md += `- [ ] ${m}\n`;
-        });
-        md += "\n";
-      }
-
-      // Download .md file
-      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `学习计划_${skillName}.md`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    },
-    [learningPlan, completedSteps]
-  );
-
   const toggleExpand = async (skillId: number) => {
+    if (!user) return promptLogin(); // 展开会拉资源/题目/图谱，都要账号
     if (expandedSkill === skillId) {
       setExpandedSkill(null);
       return;
     }
     setExpandedSkill(skillId);
+    setOpenQuestionId(null);
+    setShowAllQuestions(false);
     fetchResources(skillId);
     fetchQuestions(skillId);
     fetchLearningPlan(skillId);
@@ -520,77 +337,134 @@ export default function SkillLibrary() {
   };
 
   const handleGenerateGraph = async (skillId: number) => {
+    if (!user) return promptLogin();
     setGraphFor(skillId);
     await generateGraph(skillId);
+    const g = useSkillStore.getState().knowledgeGraph;
+    if (g) setLensGraphs((prev) => ({ ...prev, [skillId]: g }));
     setGraphFor(null);
   };
 
-  // 技能初测：后端逐单元出题建场，前端只负责跳过去
-  const handleAssess = async (skillId: number) => {
-    if (assessFor !== null) return;
-    setAssessFor(skillId);
-    setAssessErr(null);
-    try {
-      const { startAssessment } = useQuizStore.getState();
-      const res = await startAssessment(skillId);
-      navigate(`/quiz/session/${res.session_id}`);
-    } catch {
-      setAssessErr({ id: skillId, msg: useQuizStore.getState().error || "初测出题失败，请重试" });
-    } finally {
-      setAssessFor(null);
+  // 缩图放大：优先用行里已经拉过的图，没有就单独取一次；不跳工作台
+  const openGraphPreview = (skill: Skill) => {
+    if (!user) return promptLogin();
+    setPreviewSkill(skill);
+    if (skill.has_graph && !lensGraphs[skill.id]) {
+      api.get<GraphData>(`/api/skills/${skill.id}/graph`)
+        .then((g) => setLensGraphs((prev) => ({ ...prev, [skill.id]: g })))
+        .catch(() => { /* 预览里显示空态，不弹全局错误 */ });
     }
   };
 
-  // 单元出题（⑥）：把这一块的 node_ids 交给后端，题会挂回块里的节点 ——
-  // 答完分数落回图谱，分数地图上这块才亮得起来（不带 node_ids 的题不计分）
-  const handleUnitQuiz = async (skillId: number, stepKey: string, nodeIds?: string[]) => {
-    if (quizBusy) return;
-    setQuizBusy(stepKey);
-    setQuizErr(null);
-    try {
-      const { generateQuestions, createSession } = useQuizStore.getState();
-      const qs = await generateQuestions({
-        mode: "practice",
-        skill_id: skillId,
-        node_ids: nodeIds ?? [],
-        counts: { single_choice: 5, multi_choice: 2, essay: 1 },
-      });
-      if (!qs.length) {
-        setQuizErr({ key: stepKey, msg: useQuizStore.getState().error || "出题失败，请重试" });
+  // 自测抽屉：图谱没拉过就先拉一次（列表行里的缩图通常已经拉过了）
+  const openSelfAssessment = async (skill: Skill) => {
+    if (!user) return promptLogin();
+    if (!skill.has_graph) return navigate(`/skills/${skill.id}`);
+    if (!lensGraphs[skill.id]) {
+      try {
+        const g = await api.get<GraphData>(`/api/skills/${skill.id}/graph`);
+        setLensGraphs((prev) => ({ ...prev, [skill.id]: g }));
+      } catch {
         return;
       }
-      const session = await createSession("practice", qs.map((q) => q.id));
-      navigate(`/quiz/session/${session.id}`);
-    } catch {
-      setQuizErr({ key: stepKey, msg: "出题失败，请重试" });
-    } finally {
-      setQuizBusy(null);
     }
+    setAssessSkill(skill);
   };
 
+
   return (
-    <div>
+    <div className="page-shell">
       {/* Header */}
-      <div className="flex items-center justify-between mb-6 animate-fade-in">
-        <div>
-          <h2 className="text-2xl font-bold text-ink">技能库</h2>
-          <p className="text-sm text-slate mt-1">管理你的技能，跟踪学习进度</p>
+      <div className="flex flex-wrap items-start justify-between gap-4 animate-fade-in">
+        <div className="min-w-0">
+          <div className="text-[12px] text-muted">学习区 / 技能库</div>
+          <h1 className="mt-1.5 text-[26px] font-semibold leading-[1.15] tracking-[-.01em] text-ink">技能库</h1>
+          <div className="mt-[7px] text-[13px] text-muted">
+            {skills.length} 项技能
+            {coverAssessed > 0 ? (
+              <>
+                {" "}· 已掌握{" "}
+                <b className="font-semibold tabular-nums text-charcoal">{coverMastered}</b>/
+                <b className="font-semibold tabular-nums text-charcoal">{coverAssessed}</b> 个已自测知识点
+                <span className="text-[11.5px]">（共 {coverAll} 个）</span>
+              </>
+            ) : (
+              <> · 还没自测</>
+            )}
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => navigate("/feynman")}
-            className="bg-transparent text-ink border border-hairline rounded-full px-5 py-2 font-medium text-sm hover:bg-surface transition-all active:scale-95"
-          >
+        <div className="flex items-center gap-2 pt-0.5">
+          <button onClick={() => (user ? navigate("/feynman") : promptLogin())} className={btnSecondary}>
             费曼复习
           </button>
-          <button
-            onClick={() => setShowForm(!showForm)}
-            className="bg-blue text-white rounded-full px-5 py-2 font-semibold text-sm hover:bg-blue/90 transition-all active:scale-95"
-          >
+          <button onClick={() => (user ? setShowForm(!showForm) : promptLogin())} className={btnPrimary}>
             + 添加技能
           </button>
         </div>
       </div>
+
+      {/* 摘要条：本周焦点放最前（带「继续学习」入口），其余是总量指标 */}
+      {skills.length > 0 && (
+        <div className="mt-[18px] grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {/* 1. 本周焦点 —— 直接给「继续学习 · 单元 N」 */}
+          <div className="rounded-xl border border-blue/20 bg-blue-light/50 px-4 py-3">
+            <div className="flex items-center justify-between">
+              <span className="text-[10.5px] text-slate">最近在学</span>
+              <button
+                onClick={() => focusSkill && openGraphPreview(focusSkill)}
+                disabled={!focusSkill}
+                aria-label={focusSkill ? `放大 ${focusSkill.name} 的知识图谱` : "暂无知识图谱"}
+                title={focusSkill ? "点击放大知识图谱" : "先给一个技能生成图谱"}
+                className={`lens shrink-0 ${focusSkill ? "" : "lens-empty"}`}
+              >
+                {focusSkill && lensGraphs[focusSkill.id]?.nodes?.length
+                  ? <SkillLens nodes={lensGraphs[focusSkill.id].nodes} scores={lensGraphs[focusSkill.id].scores} />
+                  : <span className="text-[13px] leading-none">{focusSkill ? "·" : "+"}</span>}
+              </button>
+            </div>
+            <div className="mt-1 truncate text-[13px] font-semibold text-ink">
+              {focusSkill?.name ?? "还没有知识图谱"}
+            </div>
+            <div className="mt-0.5 truncate text-[10.5px] text-muted">
+              {focusSkill?.graph_summary
+                ? focusSkill.graph_summary.total
+                  ? `已掌握 ${focusSkill.graph_summary.mastered ?? 0}/${focusSkill.graph_summary.total} · 已验证 ${focusSkill.graph_summary.tested}`
+                  : "还没自测"
+                : "生成图谱并做一次自评"}
+            </div>
+            {focusSkill && focusNext ? (
+              <button
+                onClick={() => navigate(`/skills/${focusSkill.id}?unit=${focusNext.step}`)}
+                className="mt-1.5 inline-flex max-w-full items-center gap-1 truncate rounded-full bg-blue px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-blue/90"
+              >
+                继续学习 · 单元 {focusNext.step}
+                <span className="truncate font-normal opacity-80">
+                  {focusNext.title}
+                </span>
+              </button>
+            ) : focusSkill ? (
+              <button
+                onClick={() => navigate(`/skills/${focusSkill.id}`)}
+                className="mt-1.5 text-[10.5px] font-medium text-blue hover:underline"
+              >
+                {focusNeedsGraph ? "生成知识图谱 →" : "去工作台 →"}
+              </button>
+            ) : null}
+          </div>
+
+          <SummaryStat
+            label="已掌握知识点"
+            value={coverAssessed ? `${coverMastered}/${coverAssessed}` : "还没自测"}
+            hint={coverAssessed ? `${masteredPct}% · 含自评，共 ${coverAll} 个` : `共 ${coverAll} 个知识点`}
+          />
+          <SummaryStat
+            label="费曼已验证"
+            value={coverAssessed ? `${coverVerified}/${coverAssessed}` : "—"}
+            hint={avgScore == null ? "还没有出分的技能" : `出分技能平均 ${avgScore}`}
+          />
+          <SummaryStat label="技能数" value={`${skills.length}`} hint={`${noGraphCount} 个未生成图谱`} />
+        </div>
+      )}
 
       {/* Add form */}
       {showForm && (
@@ -635,22 +509,26 @@ export default function SkillLibrary() {
 
 
 
-      {/* Category filter */}
-      <div className="flex items-center gap-2 mb-4 flex-wrap" style={entrance(mounted, 0.05)}>
-        {allCategories.map((cat, ci) => (
-          <button
-            key={cat}
-            onClick={() => setActiveCategory(cat)}
-            className={`px-4 py-1.5 rounded-full text-sm font-medium transition-all active:scale-95 ${
-              activeCategory === cat
-                ? "bg-ink text-white shadow-sm"
-                : "bg-surface text-slate hover:text-ink"
-            }`}
-            style={{ opacity: 0, animation: `fade-in 0.3s ease-out ${0.1 + 0.05 * ci}s forwards` }}
-          >
-            {cat}
-          </button>
-        ))}
+      <div className="mt-[26px] flex flex-wrap items-center gap-2" style={entrance(mounted, 0.05)}>
+        <span className="text-[11px] text-muted">排序</span>
+        <div className="inline-flex rounded-full bg-surface p-1">
+          {([
+            ["recent", "最近更新"],
+            ["category", "按分类"],
+            ["untested", "还没自测"],
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              onClick={() => setSortMode(key)}
+              className={`rounded-full px-2.5 py-1 text-[11.5px] transition-colors ${
+                sortMode === key ? "bg-canvas font-medium text-ink shadow-sm" : "text-slate hover:text-ink"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <span className="text-[11px] text-muted">{filteredSkills.length} 个技能</span>
       </div>
 
       {/* Loading */}
@@ -660,99 +538,156 @@ export default function SkillLibrary() {
         </div>
       )}
 
-      {/* Empty state */}
+      {/* Empty state：v2 只有空状态有底色 */}
       {!loading && filteredSkills.length === 0 && (
-        <div className="bg-canvas rounded-xl border border-hairline p-12 text-center transition-all duration-300" style={entrance(mounted, 0.15)}>
-          <GridIcon className="w-12 h-12 mx-auto mb-4 transition-transform duration-300 hover:scale-110" />
-          <h3 className="text-lg font-semibold text-ink mb-2">技能库为空</h3>
-          <p className="text-sm text-slate mb-6">
-            {activeCategory === "全部"
-              ? "添加技能或通过 JD 分析导入技能"
-              : `暂无 ${activeCategory} 分类的技能`}
+        <div className="mx-auto mt-8 max-w-[560px] rounded-xl bg-surface px-8 py-[34px] text-center" style={entrance(mounted, 0.15)}>
+          <GridIcon className="mx-auto mb-4 h-12 w-12" />
+          <p className="text-[15px] font-semibold text-ink">
+            {skills.length === 0 ? "技能库为空" : "这个排序下没有技能"}
           </p>
-          {activeCategory === "全部" && (
-            <button
-              onClick={() => setShowForm(true)}
-              className="bg-blue text-white rounded-full px-5 py-2 font-semibold text-sm hover:bg-blue/90 transition-all active:scale-95"
-            >
+          <p className="mx-auto mt-2 max-w-[430px] text-[13px] leading-[1.65] text-slate text-pretty">
+            {skills.length === 0
+              ? "添加技能或从 JD 分析导入技能 —— 有知识图谱才能测出分数。"
+              : "「最近更新」含生成过图谱或学过的（有计划 / 勾过完成）；「按分类」按分类分组；「还没自测」单独一档。"}
+          </p>
+          {skills.length === 0 ? (
+            <button onClick={() => (user ? setShowForm(true) : promptLogin())} className={`mt-4 ${btnPrimary}`}>
               添加技能
+            </button>
+          ) : (
+            <button onClick={() => setSortMode("untested")} className={`mt-4 ${btnSecondary}`}>
+              看还没自测的
             </button>
           )}
         </div>
       )}
 
-      {/* 技能卡片列表 */}
-      {!loading && filteredSkills.length > 0 && (
-        <div style={entrance(mounted, 0.1)}>
-          {/* grid-flow-row-dense：详情是整宽的一条，紧跟被点的卡片后面；不 dense 的话
-              被点那张之后的卡片会被挤下去、同排留个空洞 */}
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 grid-flow-row-dense">
-            {filteredSkills.map((skill, si) => (
-              <Fragment key={skill.id}>
-              <SkillCard
-                skill={skill}
-                expanded={expandedSkill === skill.id}
-                delay={si}
-                generatingGraph={graphFor === skill.id}
-                assessing={assessFor === skill.id}
-                assessError={assessErr?.id === skill.id ? assessErr.msg : null}
-                onToggle={() => toggleExpand(skill.id)}
-                onGenerateGraph={() => handleGenerateGraph(skill.id)}
-                onAssess={() => handleAssess(skill.id)}
-                onEdit={() => setEditingSkill(skill)}
-                onDelete={() => setDeleteSkillTarget(skill.id)}
-              />
-              {/* 详情跟在被点的那张卡片后面展开。放在网格外面时，14 张卡片要点完滚 1200px
-                  才看得见 —— 实测「点卡片没有动静」就是这个 */}
-              {expandedSkill === skill.id && (() => {
+      {/* 「按分类」看板：两列分类，技能可拖拽换分类 */}
+      {!loading && sortMode === "category" && (
+        <CategoryBoard
+          groups={categoryGroups}
+          canEdit={!!user}
+          onOpen={openSkillFromBoard}
+          onRename={handleRenameCategory}
+          onAdd={handleAddCategory}
+          onMove={handleMoveSkill}
+        />
+      )}
+
+      {/* 技能行：图谱缩图 + 名称/分类 + 自评 ｜ 覆盖条 ｜ 进入工作台 */}
+      {!loading && sortMode !== "category" && filteredSkills.length > 0 && (
+        <ul className="mt-4 border-t border-hairline" style={entrance(mounted, 0.1)}>
+          {filteredSkills.map((skill, si) => {
+            const open = expandedSkill === skill.id;
+            const sum = skill.graph_summary ?? null;
+            const lg = lensGraphs[skill.id];
+            return (
+              <li
+                key={skill.id}
+                data-testid="skill-card"
+                style={{ opacity: 0, animation: `fade-in 0.3s ease-out ${0.12 + 0.04 * si}s forwards` }}
+                className={`border-t border-hairline/60 first:border-t-0 ${open ? "rounded-lg bg-surface/70" : ""}`}
+              >
+                <div
+                  onClick={() => toggleExpand(skill.id)}
+                  className="grid cursor-pointer grid-cols-[minmax(0,1fr)_auto_30px_auto_auto] items-center gap-3 rounded-lg px-3 py-2.5 transition-colors hover:bg-surface"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-[15px] font-semibold text-ink" title={skill.notes || undefined}>
+                      {skill.name}
+                    </div>
+                    {skill.category && (
+                      <div className="truncate text-[10.5px] text-muted">{skill.category}</div>
+                    )}
+                  </div>
+
+                  {skill.has_graph ? (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void openSelfAssessment(skill);
+                      }}
+                      title="在侧边抽屉里一次过完熟悉度"
+                      className="shrink-0 rounded-full border border-hairline bg-canvas px-2 py-0.5 text-[10.5px] text-slate transition-colors hover:text-ink"
+                      aria-label={`${skill.name} 自评`}
+                    >
+                      自测
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!user) return promptLogin();
+                      if (skill.has_graph) openGraphPreview(skill);
+                      else navigate(`/skills/${skill.id}`);
+                    }}
+                    title={skill.has_graph ? "点击放大知识图谱" : "还没有知识图谱 —— 去工作台生成"}
+                    aria-label={`查看 ${skill.name} 的知识图谱`}
+                    className={`lens shrink-0 ${skill.has_graph ? "" : "lens-empty"}`}
+                  >
+                    {!skill.has_graph
+                      ? <span className="text-[13px] leading-none">+</span>
+                      : lg?.nodes?.length
+                        ? <SkillLens nodes={lg.nodes} scores={lg.scores} />
+                        : <span className="h-1.5 w-1.5 rounded-full bg-[#d6d5d1]" />}
+                  </button>
+
+                  <div className="flex min-w-[132px] flex-col items-end justify-center gap-0.5 max-[640px]:hidden">
+                    <span className="text-[13px] font-semibold leading-none tabular-nums text-ink">
+                      {!skill.has_graph ? "未生成图谱" : sum?.total ? `已掌握 ${sum.mastered ?? 0}/${sum.total}` : "还没自测"}
+                    </span>
+                    <span className="text-[9.5px] tabular-nums text-muted">
+                      {!skill.has_graph
+                        ? "打开工作台生成"
+                        : sum?.total
+                          ? `费曼已验证 ${sum.tested}/${sum.total}`
+                          : `共 ${sum?.total_all ?? 0} 个知识点`}
+                      {sum?.score != null ? ` · ${scoreLabel(sum.source)} ${sum.score}` : ""}
+                    </span>
+                  </div>
+
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!user) return promptLogin();
+                      navigate(`/skills/${skill.id}`);
+                    }}
+                    className="shrink-0 whitespace-nowrap text-[11.5px] font-medium text-blue hover:underline"
+                  >
+                    打开工作台 →
+                  </button>
+                </div>
+                {/* 详情跟在被点的那一行后面展开；图谱主体在工作台（A5 不重生成） */}
+                {open && (() => {
                 // 只在图谱确实属于当前技能时才渲染，否则展开 A 再展开 B 会闪出 A 的树
                 const ownGraph = graphSkillId === skill.id ? knowledgeGraph : null;
                 return (
-              <div className="col-span-full bg-canvas rounded-xl border border-blue/20 overflow-hidden">
-                <div className="flex items-center justify-between gap-3 px-4 py-2 bg-blue-light/20 text-xs text-blue font-medium border-b border-blue/10">
-                  <span>{skill.name} · 详细信息</span>
-                  {/* 自评只在展开区（D1）：卡片正面整张可点展开，滑块放正面等于把「点中心展开」
-                      变成「误改自评」—— 实测把本技能从「未验证」改成了 50 */}
-                  <div className="flex items-center gap-1.5 shrink-0" data-testid="skill-proficiency">
-                    <span className="text-[11px] font-normal text-blue/70">自评</span>
-                    <ProficiencySlider skill={skill} />
-                  </div>
-                </div>
-                {/* 知识图谱 —— 技能工作台（实施顺序 ⑦）会把它做成主体，这里先够看 */}
-                {skill.has_graph && (
-                  <div className="px-4 py-3 border-b border-hairline" data-testid="skill-graph">
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <div className="flex items-center gap-2">
-                        <h4 className="text-sm font-semibold text-ink">知识图谱</h4>
-                        {ownGraph?.degraded && (
-                          <span
-                            title={`结构约束没满足：${ownGraph.issues.join("；")}`}
-                            className="text-[11px] rounded-full px-2 py-0.5 font-medium bg-amber/10 text-amber"
-                          >
-                            结构降级
-                          </span>
-                        )}
-                      </div>
-                      <div className="bg-surface rounded-full p-1 text-xs shrink-0" data-testid="graph-view-toggle">
-                        {([["mastery", "掌握度"], ["structure", "结构"]] as const).map(([v, text]) => (
-                          <button
-                            key={v}
-                            onClick={() => setGraphView(v)}
-                            className={`rounded-full px-3 py-1 font-semibold transition-colors ${
-                              graphView === v ? "bg-canvas shadow-sm text-ink" : "text-slate hover:text-ink"
-                            }`}
-                          >{text}</button>
-                        ))}
-                      </div>
+                <div className="px-3 pb-6 pl-[46px] max-[560px]:pl-3">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2 py-1.5">
+                    {/* 分类不在展开区重复显示：列表行里已经有了 */}
+                    <div className="ml-auto flex flex-wrap items-center gap-1">
+                      {!skill.has_graph && (
+                        <button
+                          onClick={() => handleGenerateGraph(skill.id)}
+                          disabled={graphFor === skill.id}
+                          aria-label="生成图谱"
+                          className="rounded-full border border-hairline bg-canvas px-3 py-1 text-[12.5px] text-ink transition-colors hover:bg-surface disabled:opacity-40"
+                        >
+                          {graphFor === skill.id ? "生成中…" : "生成图谱"}
+                        </button>
+                      )}
+                      <button onClick={() => (user ? setEditingSkill(skill) : promptLogin())} aria-label="编辑技能" className="rounded-md px-2 py-1.5 text-[13px] text-slate transition-colors hover:bg-[#ebebe8] hover:text-ink">编辑</button>
+                      <button onClick={() => (user ? setDeleteSkillTarget(skill.id) : promptLogin())} aria-label="删除技能" className="rounded-md px-2 py-1.5 text-[13px] text-red/85 transition-colors hover:bg-red/10 hover:text-red">删除</button>
                     </div>
-                    {!ownGraph?.nodes.length
-                      ? <p className="text-xs text-muted">加载中…</p>
-                      : graphView === "mastery"
-                        ? <ScoreMap nodes={ownGraph.nodes} scores={ownGraph.scores ?? {}} label={skill.name} />
-                        : <KnowledgeGraph nodes={ownGraph.nodes} />}
                   </div>
-                )}
-                <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-6">
+                  <div className="mt-4">
+                    <div className="mb-1.5 text-[12px] text-muted">备注</div>
+                    <p className="max-w-[640px] text-[14px] leading-[1.7] text-charcoal text-pretty">{skill.notes || "—"}</p>
+                  </div>
+                  <div className="mt-4 grid grid-cols-1 gap-6 md:grid-cols-2">
                           {/* Learning Resources */}
                           <div>
                             <div className="flex items-center justify-between mb-3">
@@ -986,317 +921,138 @@ export default function SkillLibrary() {
                             </div>
                           </div>
 
-                          {/* Quiz Platform Questions */}
-                          {quizQs[skill.id] && quizQs[skill.id].length > 0 && (
-                            <div className="md:col-span-2">
-                              <div className="flex items-center justify-between mb-3">
-                                <h4 className="text-sm font-semibold text-ink">AI 生成题目</h4>
-                                <div className="flex items-center gap-3">
-                                  <button
-                                    onClick={() =>
-                                      exportQuestionsToPDF({
-                                        title: `${skill.name} · 复习题`,
-                                        subtitle: `共 ${quizQs[skill.id].length} 题`,
-                                        questions: quizQs[skill.id],
-                                        showAnswers: true,
-                                      })
-                                    }
-                                    className="text-xs text-blue hover:text-blue/80 font-medium"
-                                  >
-                                    导出 PDF
-                                  </button>
-                                  <button
-                                    onClick={() => navigate("/quiz")}
-                                    className="text-xs text-blue hover:text-blue/80 font-medium"
-                                  >
-                                    去刷题 →
-                                  </button>
-                                </div>
-                              </div>
-                              <div className="space-y-2">
-                                {quizQs[skill.id].slice(0, 5).map((q) => (
-                                  <div key={q.id} className="flex items-center gap-2 bg-canvas rounded-lg border border-hairline px-3 py-2">
-                                    <span className="text-xs text-muted bg-surface rounded-full px-1.5 py-0.5 shrink-0">
-                                      {q.type === "single_choice" ? "单选" : q.type === "multi_choice" ? "多选" : "问答"}
-                                    </span>
-                                    <span className="text-sm text-charcoal truncate">{q.question_text}</span>
-                                  </div>
-                                ))}
-                                {quizQs[skill.id].length > 5 && (
-                                  <p className="text-xs text-muted text-center">...还有 {quizQs[skill.id].length - 5} 题</p>
-                                )}
-                              </div>
+                          {/* 学习路径（详细版在工作台） */}
+                          <div className="md:col-span-2 mt-2 border-t border-hairline pt-4">
+                            <div className="mb-3 flex items-center justify-between">
+                              <h4 className="text-sm font-semibold text-ink">学习路径</h4>
+                              <button
+                                onClick={() => navigate(`/skills/${skill.id}`)}
+                                className="text-xs text-blue hover:text-blue/80 font-medium"
+                              >
+                                去工作台学习 →
+                              </button>
                             </div>
-                          )}
+                            {learningPlanSkillId === skill.id && learningPlan ? (
+                              <ol className="overflow-hidden rounded-lg border border-hairline bg-canvas">
+                                {learningPlan.steps.map((step) => (
+                                  <li key={step.step}>
+                                    <button
+                                      onClick={() => navigate(`/skills/${skill.id}`)}
+                                      className="flex w-full items-center gap-3 border-t border-hairline px-3 py-2.5 text-left first:border-t-0 hover:bg-surface"
+                                    >
+                                      <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-hairline text-[11px] font-semibold tabular-nums text-muted">
+                                        {step.step}
+                                      </span>
+                                      <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{step.title}</span>
+                                      {!!step.estimated_hours && (
+                                        <span className="shrink-0 text-[10.5px] text-muted">约 {step.estimated_hours} 小时</span>
+                                      )}
+                                      <span className="text-[13px] leading-none text-[#c9c8c5]">›</span>
+                                    </button>
+                                  </li>
+                                ))}
+                              </ol>
+                            ) : (
+                              <p className="rounded-lg bg-surface px-3.5 py-2.5 text-[12.5px] text-slate">
+                                {skill.has_graph
+                                  ? "还没有学习计划。去工作台生成后，这里会列出每个单元。"
+                                  : "先生成知识图谱 —— 学习计划是把图谱切分成单元得来的。"}
+                              </p>
+                            )}
+                          </div>
 
-                          {/* AI Learning Plan */}
+                          {/* Quiz Platform Questions */}
                           <div className="md:col-span-2">
                             <div className="flex items-center justify-between mb-3">
-                              <h4 className="text-sm font-semibold text-ink">AI 学习计划</h4>
-                              {learningPlan && (
+                              <h4 className="text-sm font-semibold text-ink">AI 生成题目</h4>
+                              {!!quizQs[skill.id]?.length && (
                                 <button
-                                  onClick={() => handleExportMarkdown(skill.id, skill.name)}
-                                  className="flex items-center gap-1 text-xs text-blue hover:text-blue/80 font-medium transition-colors"
+                                  onClick={() =>
+                                    exportQuestionsToPDF({
+                                      title: `${skill.name} · 复习题`,
+                                      subtitle: `共 ${quizQs[skill.id].length} 题`,
+                                      questions: quizQs[skill.id],
+                                      showAnswers: true,
+                                    })
+                                  }
+                                  className="text-xs text-blue hover:text-blue/80 font-medium"
                                 >
-                                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                                    <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                                  </svg>
-                                  导出 Markdown
+                                  导出 PDF
                                 </button>
                               )}
                             </div>
-                            {learningPlan ? (
-                              <div className="space-y-4">
-                                {hasUnavailableField(learningPlan) && (
-                                  <AIErrorBox
-                                    message="AI 服务暂不可用，请稍后再试"
-                                    onRetry={() => !loadingPlan && generateLearningPlan(skill.id, learningPlanLevel[skill.id] ?? "熟悉", priorUnderstanding[skill.id] ?? "")}
-                                    retryLabel="重新生成计划"
-                                  />
-                                )}
-                                <div className="flex items-center gap-2">
-                                  <span className="text-xs text-muted bg-surface rounded-full px-2 py-0.5">
-                                    要求程度：{learningPlan.required_level}
-                                  </span>
-                                </div>
-                                {/* Steps */}
-                                <div className="space-y-3">
-                                  {learningPlan.steps.filter((s) => !isUnavailable(s.description ?? "")).map((step) => {
-                                    const score = getStepScore(skill.id, step.step);
-                                    const ringColor = score >= 70 ? "#059669" : score >= 40 ? "#1456f0" : "#d97706";
-                                    const ringRadius = 11;
-                                    const ringCircum = 2 * Math.PI * ringRadius;
-                                    return (
-                                      <div
-                                        key={step.step}
-                                        className={`rounded-lg border p-3.5 transition-all cursor-pointer group ${
-                                          score >= 80
-                                            ? "bg-canvas border-green/20"
-                                            : score >= 40
-                                            ? "bg-canvas border-hairline hover:border-blue/30"
-                                            : "bg-canvas border-hairline hover:border-blue/30"
-                                        }`}
-                                        onClick={() => {
-                                          if (!learningPanel?.open) {
-                                            setLearningPanel({
-                                              open: true,
-                                              skillId: skill.id,
-                                              skillName: skill.name,
-                                              step: {
-                                                title: step.title,
-                                                description: step.description,
-                                                topics: step.topics || [],
-                                                stepNumber: step.step,
-                                                estimated_hours: step.estimated_hours,
-                                                type: step.type,
-                                                nodeIds: step.node_ids,
-                                              },
-                                              requiredLevel: learningPlan.required_level,
-                                              // 单元分到的那块：step.node_ids 去图谱里取子树
-                                              block: step.node_ids?.length && ownGraph
-                                                ? findNodes(ownGraph.nodes, step.node_ids)
-                                                : [],
-                                            });
-                                          }
-                                        }}
-                                      >
-                                        <div className="flex items-start gap-3">
-                                          {/* ── Circular progress ring ── */}
-                                          <div className="relative shrink-0 mt-0.5">
-                                            <svg width="30" height="30" className="transform -rotate-90">
-                                              <circle cx="15" cy="15" r={ringRadius} fill="none" stroke="#e2e8f0" strokeWidth="2.5" />
-                                              <circle
-                                                cx="15" cy="15" r={ringRadius}
-                                                fill="none"
-                                                stroke={ringColor}
-                                                strokeWidth="2.5"
-                                                strokeLinecap="round"
-                                                strokeDasharray={ringCircum}
-                                                strokeDashoffset={ringCircum * (1 - score / 100)}
-                                                className="transition-all duration-700 ease-out"
-                                              />
-                                            </svg>
-                                            <span className="absolute inset-0 flex items-center justify-center text-[10px] font-bold"
-                                              style={{ color: score >= 80 ? '#059669' : score >= 40 ? '#1456f0' : '#94a3b8' }}
-                                            >
-                                              {step.step}
-                                            </span>
-                                          </div>
-
-                                          <div className="min-w-0 flex-1">
-                                            <div className="flex items-center gap-2">
-                                              <p className={`text-sm font-semibold transition-colors ${
-                                                score >= 80 ? "text-charcoal" : "text-charcoal"
-                                              }`}>
-                                                {step.title}
-                                              </p>
-                                              {score > 0 && (
-                                                <span
-                                                  className="text-xs font-bold ml-auto tabular-nums"
-                                                  style={{ color: ringColor }}
-                                                >
-                                                  {Math.round(score)}%
-                                                </span>
-                                              )}
-                                            </div>
-                                            <p className="text-xs text-slate mt-1 leading-relaxed">
-                                              {step.description}
-                                            </p>
-                                            {(() => {
-                                              // 知识点标签来自单元概述生成时缓存的关键词（服务端 ai_cache），生成后才展示
-                                              const kws = stepKeywords[`${skill.id}-${step.step}`] ?? [];
-                                              if (kws.length === 0) return null;
-                                              return (
-                                                <div className="flex flex-wrap gap-1.5 mt-2">
-                                                  {kws.map((t, ti) => (
-                                                    <span
-                                                      key={ti}
-                                                      className={`text-xs rounded-full px-2.5 py-0.5 ${
-                                                        score >= 80
-                                                          ? "bg-surface/50 text-muted/70"
-                                                          : "bg-surface text-slate"
-                                                      }`}
-                                                    >
-                                                      {t}
-                                                    </span>
-                                                  ))}
-                                                </div>
-                                              );
-                                            })()}
-                                            {step.estimated_hours > 0 && (
-                                              <p className="text-xs text-muted mt-1.5 flex items-center gap-1">
-                                                <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                                                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-                                                </svg>
-                                                预估 {step.estimated_hours} 小时
-                                              </p>
-                                            )}
-                                          </div>
-                                        </div>
-                                        {/* ── Bottom bar: progress + complete button ── */}
-                                        <div className="mt-2.5 pt-2 border-t border-hairline/50 flex items-center gap-3">
-                                          {score > 0 && (
-                                            <div className="flex-1 flex items-center gap-2 min-w-0">
-                                              <div className="flex-1 h-1 bg-surface rounded-full overflow-hidden">
-                                                <div
-                                                  className="h-full rounded-full transition-all duration-500"
-                                                  style={{
-                                                    width: `${Math.min(100, score)}%`,
-                                                    backgroundColor: ringColor,
-                                                  }}
-                                                />
-                                              </div>
-                                              <span className="text-[10px] text-muted/60 shrink-0">
-                                                {score < 30 ? "开始记笔记" : score < 60 ? "继续完善" : score < 80 ? "再加把劲" : "接近完成"}
-                                              </span>
-                                            </div>
-                                          )}
-                                          <div className="ml-auto shrink-0 flex items-center gap-3">
-                                          <button
-                                            onClick={(e) => { e.stopPropagation(); handleUnitQuiz(skill.id, `${skill.id}-${step.step}`, step.node_ids); }}
-                                            disabled={quizBusy !== null}
-                                            title="按这块图谱出一套题，答完分数落回这块节点"
-                                            className="shrink-0 text-xs font-medium text-blue hover:text-blue/80 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                                          >
-                                            {quizBusy === `${skill.id}-${step.step}` ? "出题中…" : "考一考"}
-                                          </button>
-                                          {isStepCompleted(skill.id, step.step) ? (
-                                            <button
-                                              onClick={(e) => { e.stopPropagation(); toggleStepComplete(skill.id, step.step); }}
-                                              className="shrink-0 text-xs font-medium text-green hover:text-green/80 transition-colors flex items-center gap-1"
-                                            >
-                                              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                                                <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                                              </svg>
-                                              已完成
-                                            </button>
-                                          ) : (
-                                            <button
-                                              onClick={(e) => { e.stopPropagation(); toggleStepComplete(skill.id, step.step); }}
-                                              className="shrink-0 text-xs font-medium text-slate hover:text-blue transition-colors flex items-center gap-1"
-                                            >
-                                              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                                                <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-                                              </svg>
-                                              标记完成
-                                            </button>
-                                          )}
-                                          </div>
-                                        </div>
-                                        {quizErr?.key === `${skill.id}-${step.step}` && (
-                                          <p className="mt-1.5 text-[11px] text-red">{quizErr.msg}</p>
-                                        )}
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                                {/* Milestones */}
-                                {learningPlan.milestones.length > 0 && (
-                                  <div>
-                                    <p className="text-xs font-medium text-muted mb-2">学习目标</p>
-                                    <ul className="space-y-1">
-                                      {learningPlan.milestones.map((m, mi) => (
-                                        <li key={mi} className="flex items-start gap-2 text-sm text-slate">
-                                          <span className="text-green mt-0.5 shrink-0">✓</span>
-                                          <span>{m}</span>
-                                        </li>
-                                      ))}
-                                    </ul>
-                                  </div>
-                                )}
-                              </div>
-                            ) : !skill.has_graph ? (
-                              <p className="text-sm text-muted">
-                                先点上面的「生成图谱」—— 学习计划是把知识图谱切分成学习单元得来的，没有图谱就没有可切的块。
+                            {!quizQs[skill.id]?.length ? (
+                              <p className="rounded-lg bg-surface px-3.5 py-2.5 text-[12.5px] text-slate">
+                                {skill.has_graph
+                                  ? "还没有 AI 生成题目。去工作台按学习单元出题后，这里会列出来。"
+                                  : "先生成知识图谱 —— 出题是按图谱单元来的。"}
                               </p>
                             ) : (
-                              <div className="bg-surface/50 rounded-lg border border-hairline p-4 space-y-3">
-                                <p className="text-sm text-muted">根据你的掌握程度和现状，生成个性化学习计划</p>
-                                {error && (
-                                  <p className="text-xs text-red bg-red/5 border border-red/20 rounded-lg px-3 py-2">{error}</p>
-                                )}
-                                <div>
-                                  <label className="text-xs text-slate font-medium block mb-1.5">你现在会多少？填得越具体，计划越贴合你 <span className="text-muted/70">(选填)</span></label>
-                                  <textarea
-                                    value={priorUnderstanding[skill.id] ?? ""}
-                                    onChange={(e) => setPriorUnderstanding((p) => ({ ...p, [skill.id]: e.target.value }))}
-                                    placeholder="例如：React 会写组件但没碰过 Hooks / 只听过 Vue 从没写过 / 平时写业务，性能优化是空白…"
-                                    rows={2}
-                                    className="w-full border border-hairline rounded-lg px-3 py-2 text-sm bg-canvas outline-none focus:border-blue resize-none placeholder:text-muted/50"
-                                  />
+                              <>
+                                <div className="space-y-2">
+                                  {quizQs[skill.id]
+                                    .slice(0, showAllQuestions ? undefined : 5)
+                                    .map((q) => {
+                                      const openQ = openQuestionId === q.id;
+                                      return (
+                                        <div key={q.id} className="rounded-lg border border-hairline bg-canvas">
+                                          <button
+                                            onClick={() => setOpenQuestionId(openQ ? null : q.id)}
+                                            aria-expanded={openQ}
+                                            className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-surface"
+                                          >
+                                            <span className="shrink-0 rounded-full bg-surface px-1.5 py-0.5 text-xs text-muted">
+                                              {q.type === "single_choice" ? "单选" : q.type === "multi_choice" ? "多选" : "问答"}
+                                            </span>
+                                            <span className={`flex-1 text-sm text-charcoal ${openQ ? "" : "truncate"}`}>
+                                              {q.question_text}
+                                            </span>
+                                            <span className="shrink-0 text-[11px] text-muted">{openQ ? "收起" : "展开"}</span>
+                                          </button>
+                                          {openQ && (
+                                            <div className="space-y-2 border-t border-hairline px-3 py-2.5">
+                                              {q.options.length > 0 && (
+                                                <ul className="space-y-1">
+                                                  {q.options.map((o) => (
+                                                    <li key={o.key} className="text-[12.5px] leading-[1.6] text-slate">
+                                                      <span className="mr-1.5 font-medium text-ink">{o.key}.</span>
+                                                      {o.text}
+                                                    </li>
+                                                  ))}
+                                                </ul>
+                                              )}
+                                              <div className="text-[12.5px] leading-[1.7] text-ink">
+                                                <span className="mr-1.5 text-muted">答案</span>
+                                                <span className="whitespace-pre-wrap">{q.correct_answer || "—"}</span>
+                                              </div>
+                                            </div>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
                                 </div>
-                                <div className="flex items-center justify-center gap-2">
-                                  <select
-                                    value={learningPlanLevel[skill.id] ?? "熟悉"}
-                                    onChange={(e) => setLearningPlanLevel((l) => ({ ...l, [skill.id]: e.target.value }))}
-                                    className="border border-hairline rounded-lg px-3 py-1.5 text-sm bg-canvas outline-none focus:border-blue"
-                                  >
-                                    <option value="了解">了解</option>
-                                    <option value="熟悉">熟悉</option>
-                                    <option value="精通">精通</option>
-                                  </select>
+                                {quizQs[skill.id].length > 5 && (
                                   <button
-                                    onClick={() => generateLearningPlan(skill.id, learningPlanLevel[skill.id] ?? "熟悉", priorUnderstanding[skill.id] ?? "")}
-                                    disabled={loadingPlan}
-                                    className="bg-blue text-white rounded-full px-4 py-1.5 text-sm font-medium hover:bg-blue/90 active:scale-95 disabled:opacity-50 transition-all"
+                                    onClick={() => setShowAllQuestions((v) => !v)}
+                                    className="mt-2 w-full rounded-lg py-1.5 text-xs text-blue transition-colors hover:bg-surface"
                                   >
-                                    {loadingPlan ? "后台生成中…" : "生成学习计划"}
+                                    {showAllQuestions
+                                      ? "收起"
+                                      : `展开全部 ${quizQs[skill.id].length} 题（还有 ${quizQs[skill.id].length - 5} 题）`}
                                   </button>
-                                </div>
-                                {loadingPlan && (
-                                  <p className="text-xs text-muted text-center mt-1">生成 + AI 自检通常需 1-3 分钟 · <ElapsedTime startedAt={planStartedAt} /> · 可收起页面后台等待，完成后自动显示</p>
                                 )}
-                              </div>
+                              </>
                             )}
                           </div>
+
                         </div>
                         </div>
                 );
-              })()}
-              </Fragment>
-            ))}
-          </div>
-        </div>
+                })()}
+              </li>
+            );
+          })}
+        </ul>
       )}
 
       {/* Learning Panel (right drawer) */}
@@ -1310,16 +1066,6 @@ export default function SkillLibrary() {
           stepType={learningPanel.step.type}
           block={learningPanel.block}
           onClose={() => {
-            // Cornell 笔记完成度只在前端本地算分展示，不落库。
-            // 停掉的 /proficiency-from-steps 曾把笔记字数启发式当成自评写进 skill.proficiency。
-            const sid = learningPanel.skillId;
-            const plan = useSkillStore.getState().learningPlan;
-            if (plan && plan.steps.length > 0) {
-              const scoresMap: Record<number, number> = {};
-              // 手动标记完成的步骤覆盖为满分
-              plan.steps.forEach((s) => { scoresMap[s.step] = getStepScore(sid, s.step); });
-              setStepScores((prev) => ({ ...prev, [sid]: scoresMap }));
-            }
             // 只关动画不卸载：后台生成中的讲解/知识点请求继续，重开面板时加载状态保留
             setLearningPanel((p) => (p ? { ...p, open: false } : p));
           }}
@@ -1388,6 +1134,86 @@ export default function SkillLibrary() {
         }}
         onCancel={() => setDeleteQuestionTarget(null)}
       />
+      {previewSkill && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 p-4"
+          onClick={() => setPreviewSkill(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${previewSkill.name} 的知识图谱`}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[88vh] w-[min(900px,100%)] overflow-y-auto rounded-2xl border border-hairline bg-canvas shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-hairline px-5 py-3.5">
+              <div className="min-w-0">
+                <div className="truncate text-[14px] font-semibold text-ink">{previewSkill.name}</div>
+                <div className="mt-0.5 text-[11px] text-muted">
+                  {previewSkill.graph_summary?.score != null
+                    ? `掌握 ${previewSkill.graph_summary.score} 分 · 覆盖 ${previewSkill.graph_summary.tested}/${previewSkill.graph_summary.total} 个子点`
+                    : "还没有出分"}
+                </div>
+              </div>
+              <button
+                onClick={() => setPreviewSkill(null)}
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-muted hover:bg-surface hover:text-ink"
+                aria-label="关闭"
+              >
+                ×
+              </button>
+            </div>
+            {previewGraph ? (
+              <div className="px-4 py-4">
+                <KnowledgeGraph
+                  nodes={previewGraph.nodes}
+                  scores={previewGraph.scores ?? {}}
+                  selfAssessment={previewGraph.self_assessment ?? {}}
+                />
+              </div>
+            ) : (
+              <div className="flex min-h-[300px] flex-col items-center justify-center gap-3 px-6 py-10 text-center">
+                <LoadingDots />
+                <p className="text-[12px] text-muted">图谱加载中；如果一直没有，请去工作台查看。</p>
+              </div>
+            )}
+            <div className="flex items-center justify-between border-t border-hairline px-5 py-3">
+              <span className="text-[10.5px] text-muted">这里只预览，不改数据。</span>
+              <button
+                onClick={() => navigate(`/skills/${previewSkill.id}`)}
+                className="rounded-full bg-blue px-4 py-1.5 text-[12px] font-semibold text-white hover:bg-blue/90"
+              >
+                打开工作台 →
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {assessSkill && lensGraphs[assessSkill.id] && (
+        <SelfAssessmentSheet
+          skillName={assessSkill.name}
+          graph={lensGraphs[assessSkill.id]}
+          onSave={async (ratings) => {
+            await saveSelfAssessment(assessSkill.id, ratings);
+            const g = await api.get<GraphData>(`/api/skills/${assessSkill.id}/graph`);
+            setLensGraphs((prev) => ({ ...prev, [assessSkill.id]: g }));
+          }}
+          onClose={() => setAssessSkill(null)}
+        />
+      )}
+
+      {loginDialog}
+    </div>
+  );
+}
+
+function SummaryStat({ label, value, hint }: { label: string; value: string; hint: string }) {
+  return (
+    <div className="rounded-xl border border-hairline bg-canvas px-4 py-3">
+      <div className="text-[10.5px] text-muted">{label}</div>
+      <div className="mt-1.5 truncate text-[21px] font-semibold leading-none tabular-nums text-ink">{value}</div>
+      <div className="mt-1.5 truncate text-[10.5px] text-muted">{hint}</div>
     </div>
   );
 }

@@ -7,7 +7,7 @@ export function formatElapsed(sec: number): string {
 }
 
 /** 真实流逝的等待时间。锚「请求发出时刻」（startedAt）而不是组件挂载 —— 收起再展开不会归零 */
-export default function ElapsedTime({ startedAt }: { startedAt: number | null }) {
+export default function ElapsedTime({ startedAt, prefix = "已等待 " }: { startedAt: number | null; prefix?: string }) {
   const [, force] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => force((n) => n + 1), 1000);
@@ -15,5 +15,5 @@ export default function ElapsedTime({ startedAt }: { startedAt: number | null })
   }, []);
   if (startedAt == null) return null;
   const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
-  return <span>已等待 {formatElapsed(sec)}</span>;
+  return <span>{prefix}{formatElapsed(sec)}</span>;
 }

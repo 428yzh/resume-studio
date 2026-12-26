@@ -1,4 +1,5 @@
-import { LEVEL_LABELS } from "@core/models/section";
+import { LEVEL_LABELS, normalizeSkillsData } from "@core/models/section";
+import { parseMarkdownBlocks } from "@core/services/markdown";
 
 interface SectionItem {
   key: string;
@@ -10,9 +11,14 @@ interface SectionItem {
  * Word 文档的中间表示：先把区块化成通用块（纯逻辑、可单测），
  * 再由 exportResumeToDocx 映射成 docx 段落。
  */
+export type DocRun = { text: string; bold?: boolean };
+
 export type DocBlock = {
-  kind: "name" | "subtitle" | "section" | "item" | "meta" | "body";
+  kind: "name" | "subtitle" | "section" | "item" | "meta" | "body" | "bullet" | "ordered";
   text: string;
+  /** 描述类字段的行内加粗；没有 = 整行一种样式 */
+  runs?: DocRun[];
+  order?: number;
 };
 
 /** 与 ResumePDF 同款的安全取值 */
@@ -22,10 +28,16 @@ function str(v: unknown, fallback = ""): string {
   return String(v);
 }
 
-/** 描述类文本按换行拆成多段 —— docx 的 TextRun 不渲染 \n，必须拆成独立段落 */
+/** 描述类文本按行解析 Markdown：列表存成 bullet/ordered，行内加粗存成 runs */
 function pushBody(blocks: DocBlock[], text: string) {
-  for (const line of text.split("\n")) {
-    if (line.trim()) blocks.push({ kind: "body", text: line.trim() });
+  for (const b of parseMarkdownBlocks(text)) {
+    const plain = b.runs.map((r) => r.text).join("");
+    // 只有带加粗才需要 runs；纯文本块保持旧形状（text 就够）
+    const runs = b.runs.some((r) => r.bold) ? b.runs : undefined;
+    if (b.kind === "bullet") blocks.push({ kind: "bullet", text: plain, runs });
+    else if (b.kind === "ordered") blocks.push({ kind: "ordered", text: plain, runs, order: b.order });
+    else if (b.kind === "heading") blocks.push({ kind: "item", text: plain, runs: b.runs.map((r) => ({ ...r, bold: true })) });
+    else blocks.push({ kind: "body", text: plain, runs });
   }
 }
 
@@ -82,8 +94,15 @@ function sectionBlocks(key: string, data: unknown): DocBlock[] {
         if (meta) blocks.push({ kind: "meta", text: meta });
         return blocks;
       });
-    case "skills":
-      return tagLine(data, "level");
+    case "skills": {
+      const { items: skillItems, description } = normalizeSkillsData(data);
+      if (description.trim()) {
+        const blocks: DocBlock[] = [];
+        pushBody(blocks, description);
+        return blocks;
+      }
+      return tagLine(skillItems, "level");
+    }
     case "languages":
       return tagLine(data, "proficiency");
     case "projects":
@@ -142,6 +161,10 @@ export async function buildResumeDocx(primaryColor: string | undefined, sections
   const font = { ascii: "Calibri", hAnsi: "Calibri", eastAsia: "微软雅黑" };
 
   const blocks = resumeToDocBlocks(sections);
+  const runsOf = (b: DocBlock, size: number, color: string) =>
+    (b.runs?.length ? b.runs : [{ text: b.text }]).map(
+      (r) => new TextRun({ text: r.text, bold: !!r.bold, size, color }),
+    );
   const children =
     blocks.length === 0
       ? [new Paragraph({ children: [new TextRun({ text: "暂无内容", size: 21, color: "94A3B8" })] })]
@@ -160,9 +183,19 @@ export async function buildResumeDocx(primaryColor: string | undefined, sections
                 border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: accent, space: 2 } },
               });
             case "item":
-              return new Paragraph({ children: [new TextRun({ text: b.text, bold: true, size: 21, color: "0A0A0A" })], spacing: { before: 80, after: 20 } });
+              return new Paragraph({
+                children: b.runs?.length ? runsOf(b, 21, "0A0A0A") : [new TextRun({ text: b.text, bold: true, size: 21, color: "0A0A0A" })],
+                spacing: { before: 80, after: 20 },
+              });
+            case "bullet":
+              return new Paragraph({ children: runsOf(b, 21, "222222"), bullet: { level: 0 }, spacing: { after: 40 } });
+            case "ordered":
+              return new Paragraph({
+                children: [new TextRun({ text: `${b.order}. `, size: 21, color: "222222" }), ...runsOf(b, 21, "222222")],
+                spacing: { after: 40 },
+              });
             default:
-              return new Paragraph({ children: [new TextRun({ text: b.text, size: 21, color: "222222" })], spacing: { after: 40 } });
+              return new Paragraph({ children: runsOf(b, 21, "222222"), spacing: { after: 40 } });
           }
         });
 

@@ -1,26 +1,46 @@
-import { pdf, Font } from "@react-pdf/renderer";
-import { createElement } from "react";
-import ResumePDF from "@web/components/ResumePDF";
-import QuizPDF from "@web/components/QuizPDF";
 import type { ResumeTemplate } from "@core/models/template";
 import type { Question, QuizAnswer } from "@core/models/quiz";
+import type { PdfJob } from "./pdf.worker";
 
 /**
- * PDF 内置的 Helvetica 是单字节 WinAnsi 字体，中文会被按码点截断成低字节
- * （"中文测试" → "-‡KÕ"），且不会嵌入字体。必须注册 CJK 字体才能正确出中文。
- * 字体放 public/fonts，仅在导出时按需拉取，不进 JS bundle。
+ * PDF 在 worker 里渲染（pdf.worker.ts）：CJK 字体解析 + 排版 + 子集化要 4-8 秒，
+ * 放主线程会把页面冻住。主线程只发数据、收回 Blob。
  */
-Font.register({
-  family: "NotoSansSC",
-  fonts: [
-    { src: "/fonts/NotoSansSC-Regular.woff", fontWeight: 400 },
-    { src: "/fonts/NotoSansSC-Bold.woff", fontWeight: 700 },
-  ],
-});
+let worker: Worker | null = null;
+let seq = 0;
+const pending = new Map<number, { resolve: (b: Blob) => void; reject: (e: Error) => void }>();
 
-/** 生成 PDF 并触发浏览器下载 */
-async function download(element: Parameters<typeof pdf>[0], filename: string) {
-  const blob = await pdf(element).toBlob();
+function getWorker(): Worker {
+  if (worker) return worker;
+  const w = new Worker(new URL("./pdf.worker.ts", import.meta.url), { type: "module" });
+  w.onmessage = (e: MessageEvent<{ id: number; blob?: Blob; error?: string }>) => {
+    const entry = pending.get(e.data.id);
+    if (!entry) return;
+    pending.delete(e.data.id);
+    if (e.data.blob) entry.resolve(e.data.blob);
+    else entry.reject(new Error(e.data.error || "PDF 生成失败"));
+  };
+  w.onerror = (e) => {
+    pending.forEach((entry) => entry.reject(new Error(e.message || "PDF 渲染失败，请重试")));
+    pending.clear();
+    w.terminate();
+    worker = null; // 下次重新建一个
+  };
+  worker = w;
+  return w;
+}
+
+function renderPdf(job: PdfJob): Promise<Blob> {
+  const w = getWorker();
+  const id = ++seq;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    w.postMessage({ id, job });
+  });
+}
+
+async function download(job: PdfJob, filename: string) {
+  const blob = await renderPdf(job);
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -46,8 +66,10 @@ export async function exportToPDF(
   template: ResumeTemplate,
   sections: { key: string; title: string; data: unknown }[],
 ) {
-  const element = createElement(ResumePDF, { resume, template, sections });
-  await download(element as Parameters<typeof pdf>[0], `${resume.title || "简历"}.pdf`);
+  await download(
+    { kind: "resume", resume, template, sections },
+    `${resume.title || "简历"}.pdf`,
+  );
 }
 
 /**
@@ -63,7 +85,6 @@ export async function exportQuestionsToPDF(options: {
   answers?: QuizAnswer[];
   showAnswers?: boolean;
 }) {
-  const element = createElement(QuizPDF, options);
   const suffix = options.showAnswers || options.answers?.length ? "（含答案）" : "（空白卷）";
-  await download(element as Parameters<typeof pdf>[0], `${options.title}${suffix}.pdf`);
+  await download({ kind: "questions", ...options }, `${options.title}${suffix}.pdf`);
 }

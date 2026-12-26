@@ -17,11 +17,14 @@ export function useHighlights(contentKey: string) {
     saveHighlights(contentKey, highlights);
   }, [contentKey, highlights]);
 
-  const addHighlight = (text: string) => {
+  const addHighlight = (text: string, start?: number) => {
     const t = text.trim();
     if (!t) return;
     const id = `hl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    setHighlights((prev) => [...prev, { id, text: t, note: "", createdAt: Date.now() }]);
+    setHighlights((prev) => [
+      ...prev,
+      { id, text: t, note: "", createdAt: Date.now(), ...(start !== undefined ? { start } : {}) },
+    ]);
   };
 
   const updateHighlight = (id: string, note: string) => {

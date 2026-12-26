@@ -1,48 +1,100 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useFeynmanStore } from "@core/stores/feynmanStore";
+import { useAuthStore } from "@core/stores/authStore";
 import { api } from "@core/api/client";
+import { DEMO_FEYNMAN_TOPICS, DEMO_SKILLS } from "@core/demo/demoContent";
+import { useLoginPrompt } from "@web/hooks/useLoginPrompt";
 import type { Skill } from "@core/models/skill";
-import { LEVEL_LABELS } from "@core/models/feynman";
-import LevelBadge from "@web/components/LevelBadge";
-import { ArrowRight, Trash, Check, X, GraduationCap } from "@phosphor-icons/react";
+import type { LearningPlan } from "@core/stores/skillStore";
+import type { FeynmanTopicListItem } from "@core/models/feynman";
+import { timeAgo } from "@core/services/feynmanRoom";
+import { ArrowRight, BookOpen, Check, GraduationCap, Plus, Trash, X } from "@phosphor-icons/react";
 
 export default function FeynmanRoomList() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  // 从单元讲解跳来时带 back=/skills/:id?unit=N，建房/进房都把它传下去，房间页才能返回单元
+  const back = searchParams.get("back");
+  const backQS = back ? `?back=${encodeURIComponent(back)}` : "";
+  const user = useAuthStore((s) => s.user);
+  const { promptLogin, loginDialog } = useLoginPrompt();
   const { topics, loading, fetchTopics, createTopic, deleteTopic } = useFeynmanStore();
 
   const [skills, setSkills] = useState<Skill[]>([]);
-  const [selectedSkillId, setSelectedSkillId] = useState<number | "">("");
-  const [manualName, setManualName] = useState("");
+  const [selectedSkillId, setSelectedSkillId] = useState<number | null>(null);
+  const [planSteps, setPlanSteps] = useState<LearningPlan["steps"]>([]);
+  const [selectedUnit, setSelectedUnit] = useState<number | null>(null);
+  const [planLoading, setPlanLoading] = useState(false);
   const [creating, setCreating] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
-  const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
+    if (!user) {
+      // 游客：只读示例房间，不发请求（建房间 / 删除都要登录）
+      useFeynmanStore.setState({ topics: DEMO_FEYNMAN_TOPICS, loading: false, error: null });
+      setSkills(DEMO_SKILLS);
+      return;
+    }
+    if (useFeynmanStore.getState().topics.some((t) => t.id < 0)) {
+      useFeynmanStore.setState({ topics: [] });
+    }
     fetchTopics();
     api.get<Skill[]>("/api/skills").then(setSkills).catch(() => {});
-    const t = setTimeout(() => setMounted(true), 50);
-    return () => clearTimeout(t);
-  }, []);
+  }, [user, fetchTopics]);
 
-  const displayName = manualName || (selectedSkillId ? skills.find((s) => s.id === selectedSkillId)?.name : "") || "";
+  const skillNames = useMemo(() => new Map(skills.map((s) => [s.id, s.name])), [skills]);
+  const active = topics.filter((t) => t.status !== "completed");
+  const completed = topics.filter((t) => t.status === "completed");
+
+  const pickSkill = async (skill: Skill) => {
+    if (!skill.has_graph) return;
+    setSelectedSkillId(skill.id);
+    setSelectedUnit(null);
+    setPlanSteps([]);
+    if (!user) return;
+    setPlanLoading(true);
+    try {
+      const plan = await api.get<LearningPlan | null>(`/api/skills/${skill.id}/learning-plan`);
+      setPlanSteps(plan?.steps ?? []);
+    } catch {
+      setPlanSteps([]);
+    } finally {
+      setPlanLoading(false);
+    }
+  };
 
   const handleCreate = async () => {
-    if (!displayName.trim()) return;
+    if (!user) return promptLogin();
+    if (!selectedSkillId) return;
+    const skill = skills.find((s) => s.id === selectedSkillId);
+    const unit = planSteps.find((s) => s.step === selectedUnit);
+    const unitIds = unit?.node_ids ?? [];
+    const sameUnit = (ids: string[]) =>
+      ids.length === unitIds.length && ids.every((id) => unitIds.includes(id));
+    const existing = unit && unitIds.length
+      ? topics.find((t) => t.skill_id === selectedSkillId && sameUnit(t.topic_ids ?? []))
+      : null;
+    if (existing) {
+      navigate(`/feynman/${existing.id}${backQS}`);
+      return;
+    }
     setCreating(true);
     try {
       const topic = await createTopic({
-        skill_id: selectedSkillId ? (selectedSkillId as number) : null,
-        name: displayName.trim(),
+        skill_id: selectedSkillId,
+        node_ids: unitIds.length ? unitIds : undefined,
+        name: unit && skill ? `${skill.name}·${unit.title}` : undefined,
       });
-      navigate(`/feynman/${topic.id}`);
+      navigate(`/feynman/${topic.id}${backQS}`);
     } catch {
       setCreating(false);
     }
   };
 
   const handleDelete = async (id: number) => {
+    if (!user) return promptLogin();
     setDeletingId(id);
     setConfirmDelete(null);
     try {
@@ -54,167 +106,59 @@ export default function FeynmanRoomList() {
     }
   };
 
-  const levelDistribution = useMemo(() => {
-    const counts = new Map<number, number>();
-    for (const t of topics) counts.set(t.level, (counts.get(t.level) || 0) + 1);
-    return counts;
-  }, [topics]);
-
-  return (
-    <div className="max-w-5xl mx-auto">
-      {/* Header */}
-      <div className="mb-6 animate-fade-in">
-        <h2 className="text-2xl font-bold text-ink mb-1 flex items-center gap-2">
-          <GraduationCap size={24} className="text-blue" />
-          费曼教学 · 数字学生
-        </h2>
-        <p className="text-sm text-slate">你给 AI 讲课，它批判式听讲——不懂就追问，懂了就重构，学完出一份 PPT</p>
-      </div>
-
-      {/* 五级模型解释 */}
-      <div
-        className="bg-canvas rounded-xl border border-hairline p-5 mb-6"
-        style={{ animation: `fade-in-up 0.4s ease-out ${mounted ? "0.1s" : "0s"} both` }}
-      >
-        <div className="text-xs font-semibold text-muted uppercase tracking-wider mb-3">五级理解状态机</div>
-        <div className="flex flex-wrap gap-2">
-          {[1, 2, 3, 4, 5].map((lv) => (
-            <div key={lv} className="flex items-center gap-2">
-              <LevelBadge level={lv} />
-              {lv < 5 && <span className="text-muted text-xs">→</span>}
-            </div>
-          ))}
+  const renderGroup = (title: string, items: FeynmanTopicListItem[]) =>
+    items.length > 0 && (
+      <section className="mb-6">
+        <div className="mb-2 flex items-baseline gap-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-muted">{title}</h3>
+          <span className="text-xs text-muted">{items.length}</span>
         </div>
-        <p className="text-xs text-muted mt-2.5">
-          等级单调上升，L5 必须先到过 L4。L3 广度追问 ×2、L5 深度追问 ×2，问完即彻底理解。
-        </p>
-      </div>
-
-      {/* 新建房间 */}
-      <div
-        className="bg-canvas rounded-xl border border-hairline p-6 mb-8"
-        style={{ animation: `fade-in-up 0.4s ease-out ${mounted ? "0.18s" : "0s"} both` }}
-      >
-        <div className="text-xs font-semibold text-muted uppercase tracking-wider mb-4">从技能库选一个主题开讲</div>
-
-        {/* 技能选择 */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-4 max-h-52 overflow-y-auto pr-1">
-          {skills.map((s) => {
-            const active = selectedSkillId === s.id && !manualName;
-            return (
-              <button
-                key={s.id}
-                onClick={() => {
-                  setSelectedSkillId(s.id);
-                  setManualName("");
-                }}
-                className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-left transition-all duration-200 active:scale-[0.98] ${
-                  active ? "border-blue bg-blue/5" : "border-hairline hover:border-blue/30 hover:bg-surface/50"
-                }`}
-              >
-                <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center flex-shrink-0 ${active ? "border-blue" : "border-hairline"}`}>
-                  {active && <div className="w-2 h-2 rounded-full bg-blue" />}
-                </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-medium text-ink truncate">{s.name}</div>
-                  <div className="text-[11px] text-muted">{s.proficiency === null ? "熟练度未验证" : `自评熟练度 ${s.proficiency}`}</div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* 手动输入 */}
-        <div className="flex items-center gap-3 mb-4">
-          <div className="flex-1">
-            <input
-              className="w-full bg-canvas border border-hairline rounded-lg px-3 py-2 text-sm text-ink placeholder:text-muted outline-none transition-all duration-200 focus:border-blue/50"
-              placeholder={skills.length ? "或在技能库里手动输入一个主题…" : "输入要教学的主题…"}
-              value={manualName}
-              onChange={(e) => {
-                setManualName(e.target.value);
-                if (e.target.value) setSelectedSkillId("");
-              }}
-            />
-          </div>
-          <button
-            onClick={handleCreate}
-            disabled={!displayName.trim() || creating}
-            className="bg-blue text-white rounded-full px-6 py-2.5 text-sm font-semibold transition-all duration-200 hover:bg-blue/90 active:scale-95 disabled:opacity-40 flex items-center gap-1.5 flex-shrink-0"
-          >
-            {creating ? "创建中…" : "开始教学"}
-          </button>
-        </div>
-      </div>
-
-      {/* 房间列表 */}
-      <h3 className="font-semibold text-ink mb-3" style={{ animation: `fade-in 0.3s ease-out ${mounted ? "0.25s" : "0s"} both` }}>
-        学习房间
-        {topics.length > 0 && (
-          <span className="text-xs font-normal text-muted ml-2">
-            {topics.length} 个 · 等级分布：
-            {[...levelDistribution.entries()]
-              .sort((a, b) => a[0] - b[0])
-              .map(([lv, cnt]) => `${LEVEL_LABELS[lv]}×${cnt}`)
-              .join(" / ")}
-          </span>
-        )}
-      </h3>
-
-      {loading && topics.length === 0 ? (
-        <div className="bg-canvas border border-hairline rounded-xl overflow-hidden animate-pulse">
-          {Array.from({ length: 2 }).map((_, i) => (
-            <div key={i} className="flex items-center gap-3 px-4 py-3.5 border-b border-hairline">
-              <div className="h-5 w-16 bg-hairline rounded-full" />
-              <div className="flex-1"><div className="h-4 bg-hairline rounded w-40" /><div className="h-3 bg-hairline rounded w-24 mt-1.5" /></div>
-            </div>
-          ))}
-        </div>
-      ) : topics.length === 0 ? (
-        <div className="bg-canvas rounded-xl border border-hairline p-14 text-center" style={{ animation: `fade-in-up 0.4s ease-out ${mounted ? "0.3s" : "0s"} both` }}>
-          <div className="w-14 h-14 rounded-full bg-surface flex items-center justify-center mx-auto mb-4">
-            <GraduationCap size={24} className="text-muted" />
-          </div>
-          <h3 className="text-base font-semibold text-ink mb-1">还没有学习房间</h3>
-          <p className="text-sm text-muted">从技能库选一个主题，开始给数字学生讲课</p>
-        </div>
-      ) : (
-        <div className="bg-canvas border border-hairline rounded-xl overflow-hidden" style={{ animation: `fade-in-up 0.4s ease-out ${mounted ? "0.3s" : "0s"} both` }}>
-          {topics.map((t) => (
+        <div className="overflow-hidden rounded-xl border border-hairline bg-canvas">
+          {items.map((t) => (
             <div
               key={t.id}
-              className="flex items-center gap-3 px-4 py-3.5 border-b border-hairline last:border-b-0 hover:bg-surface/50 transition-all duration-200"
+              className="group flex items-center gap-3 border-b border-hairline px-4 py-3.5 last:border-b-0 transition-colors hover:bg-surface/50"
             >
-              <LevelBadge level={t.level} />
-              <div className="flex-1 min-w-0">
-                <div className="text-sm font-medium text-ink truncate">{t.name}</div>
-                <div className="text-xs text-muted mt-0.5">
-                  {t.status === "completed" ? "已完成" : "学习中"}
-                  <span className="mx-1">·</span>
-                  {t.total_messages} 条消息
-                  <span className="mx-1">·</span>
-                  广度 {t.breadth_left}/2 · 深度 {t.depth_left}/2
-                  {t.weak_points?.length > 0 && (
-                    <>
-                      <span className="mx-1">·</span>
-                      <span className="text-amber">薄弱点 {t.weak_points.length}</span>
-                    </>
-                  )}
-                  {t.has_problems && (
-                    <>
-                      <span className="mx-1">·</span>
-                      <span className="text-amber">有未解决问题</span>
-                    </>
-                  )}
-                  <span className="mx-1">·</span>
-                  {new Date(t.created_at).toLocaleDateString("zh-CN")}
-                </div>
+              <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg bg-surface text-slate">
+                <BookOpen size={16} />
               </div>
-              <div className="flex items-center gap-0.5 flex-shrink-0">
+
+              <button
+                onClick={() => navigate(`/feynman/${t.id}${backQS}`)}
+                className="min-w-0 flex-1 text-left"
+                title={t.status === "completed" ? "查看" : "继续讲解"}
+              >
+                <div className="flex items-center gap-2">
+                  <span className="truncate text-sm font-medium text-ink">{t.name}</span>
+                  {t.has_problems && (
+                    <span className="flex-shrink-0 rounded-full bg-amber/10 px-2 py-0.5 text-[10px] font-medium text-amber">
+                      有未解决的点
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">
+                  <span className="rounded-full bg-surface px-2 py-0.5">
+                    {t.skill_id ? `技能库 · ${skillNames.get(t.skill_id) || "技能"}` : "手动主题"}
+                  </span>
+                  <span>{t.total_messages} 条消息</span>
+                  <span>·</span>
+                  <span>{timeAgo(t.updated_at)}</span>
+                </div>
+              </button>
+
+              <span
+                className={`flex-shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                  t.status === "completed" ? "bg-surface text-muted" : "bg-blue-light text-blue"
+                }`}
+              >
+                {t.status === "completed" ? "已完成" : "进行中"}
+              </span>
+
+              <div className="flex flex-shrink-0 items-center gap-0.5">
                 <button
-                  onClick={() => navigate(`/feynman/${t.id}`)}
-                  className="w-8 h-8 flex items-center justify-center rounded-lg text-slate transition-all duration-200 hover:text-blue hover:bg-blue/5 active:scale-90"
-                  title={t.status === "completed" ? "查看" : "继续教学"}
+                  onClick={() => navigate(`/feynman/${t.id}${backQS}`)}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate transition-all duration-200 hover:bg-blue/5 hover:text-blue active:scale-90"
+                  title={t.status === "completed" ? "查看" : "继续讲解"}
                 >
                   <ArrowRight size={16} />
                 </button>
@@ -223,14 +167,14 @@ export default function FeynmanRoomList() {
                     <button
                       onClick={() => handleDelete(t.id)}
                       disabled={deletingId === t.id}
-                      className="w-8 h-8 flex items-center justify-center rounded-lg text-red transition-all duration-200 hover:bg-red/5 active:scale-90 disabled:opacity-50"
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-red transition-all duration-200 hover:bg-red/5 active:scale-90 disabled:opacity-50"
                       title="确认删除"
                     >
-                      {deletingId === t.id ? <span className="w-3 h-3 border-2 border-red/30 border-t-red rounded-full animate-spin" /> : <Check size={16} />}
+                      {deletingId === t.id ? <span className="h-3 w-3 animate-spin rounded-full border-2 border-red/30 border-t-red" /> : <Check size={16} />}
                     </button>
                     <button
                       onClick={() => setConfirmDelete(null)}
-                      className="w-8 h-8 flex items-center justify-center rounded-lg text-slate transition-all duration-200 hover:text-ink hover:bg-surface active:scale-90"
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-slate transition-all duration-200 hover:bg-surface hover:text-ink active:scale-90"
                       title="取消"
                     >
                       <X size={16} />
@@ -238,8 +182,8 @@ export default function FeynmanRoomList() {
                   </>
                 ) : (
                   <button
-                    onClick={() => setConfirmDelete(t.id)}
-                    className="w-8 h-8 flex items-center justify-center rounded-lg text-muted transition-all duration-200 hover:text-red hover:bg-red/5 active:scale-90"
+                    onClick={() => (user ? setConfirmDelete(t.id) : promptLogin())}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-all duration-200 hover:bg-red/5 hover:text-red active:scale-90"
                     title="删除"
                   >
                     <Trash size={16} />
@@ -249,7 +193,123 @@ export default function FeynmanRoomList() {
             </div>
           ))}
         </div>
+      </section>
+    );
+
+  return (
+    <div className="page-shell">
+      <header className="mb-7 animate-fade-in">
+        <div className="text-[12px] text-muted">学习区 / 费曼学习</div>
+        <h1 className="mt-1.5 text-[26px] font-semibold leading-[1.15] tracking-[-.01em] text-ink">费曼学习房间</h1>
+        <p className="mt-[7px] text-[13px] text-muted">用自己的话讲一遍。房间会追问没讲清的地方，你想清楚再答。</p>
+      </header>
+
+      <section className="mb-8 animate-fade-in-up rounded-xl border border-hairline bg-canvas p-6">
+        <div className="mb-4 flex flex-wrap items-baseline gap-x-2">
+          <h3 className="text-sm font-semibold text-ink">新房间</h3>
+          <span className="text-xs text-muted">一个单元一个房间：先选技能，再选单元。</span>
+        </div>
+
+        {skills.length > 0 ? (
+          <div className="flex max-h-40 flex-wrap gap-2 overflow-y-auto pr-1">
+            {skills.map((s) => {
+              const isActive = selectedSkillId === s.id;
+              return (
+                <button
+                  key={s.id}
+                  onClick={() => pickSkill(s)}
+                  disabled={!s.has_graph}
+                  title={s.has_graph ? undefined : "这个技能还没有知识图谱，先生成图谱"}
+                  className={`rounded-full border px-3 py-1.5 text-xs transition-colors active:scale-95 ${
+                    isActive
+                      ? "border-blue bg-blue text-white"
+                      : s.has_graph
+                        ? "border-hairline bg-canvas text-slate hover:border-blue/40 hover:text-ink"
+                        : "cursor-not-allowed border-hairline bg-canvas text-muted opacity-60"
+                  }`}
+                >
+                  {s.name}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-xs text-muted">技能库还是空的：先去技能库建一个技能并生成知识图谱。</p>
+        )}
+
+        {selectedSkillId && (
+          <div className="mt-4">
+            {planLoading ? (
+              <p className="text-xs text-muted">读取学习单元…</p>
+            ) : planSteps.length > 0 ? (
+              <>
+                <p className="mb-2 text-xs text-muted">选一个单元（一个单元一个房间）</p>
+                <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto pr-1">
+                  {planSteps.map((s) => {
+                    const activeUnit = selectedUnit === s.step;
+                    return (
+                      <button
+                        key={s.step}
+                        onClick={() => setSelectedUnit(s.step)}
+                        className={`rounded-full border px-3 py-1.5 text-xs transition-colors active:scale-95 ${
+                          activeUnit
+                            ? "border-blue bg-blue text-white"
+                            : "border-hairline bg-canvas text-slate hover:border-blue/40 hover:text-ink"
+                        }`}
+                      >
+                        单元 {s.step} · {s.title}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              <p className="text-xs text-muted">
+                这个技能还没有学习单元，将按整个技能建一个房间。
+              </p>
+            )}
+          </div>
+        )}
+
+        <div className="mt-4 flex items-center justify-end">
+          <button
+            onClick={handleCreate}
+            disabled={!selectedSkillId || creating || planLoading || (planSteps.length > 0 && !selectedUnit)}
+            className="flex flex-shrink-0 items-center gap-1.5 rounded-full bg-blue px-5 py-2 text-sm font-semibold text-white transition-all duration-200 hover:bg-blue/90 active:scale-95 disabled:opacity-40"
+          >
+            <Plus size={14} />
+            {creating ? "创建中…" : "创建房间"}
+          </button>
+        </div>
+      </section>
+
+      {loading && topics.length === 0 ? (
+        <div className="animate-pulse overflow-hidden rounded-xl border border-hairline bg-canvas">
+          {Array.from({ length: 2 }).map((_, i) => (
+            <div key={i} className="flex items-center gap-3 border-b border-hairline px-4 py-3.5 last:border-b-0">
+              <div className="h-8 w-8 rounded-lg bg-hairline" />
+              <div className="flex-1">
+                <div className="h-4 w-40 rounded bg-hairline" />
+                <div className="mt-1.5 h-3 w-24 rounded bg-hairline" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : topics.length === 0 ? (
+        <div className="animate-fade-in-up rounded-xl border border-hairline bg-canvas p-14 text-center">
+          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-surface">
+            <GraduationCap size={24} className="text-muted" />
+          </div>
+          <h3 className="mb-1 text-base font-semibold text-ink">还没有学习房间</h3>
+          <p className="text-sm text-muted">选一个主题，用自己的话讲第一遍。</p>
+        </div>
+      ) : (
+        <div className="animate-fade-in-up">
+          {renderGroup("进行中", active)}
+          {renderGroup("已完成", completed)}
+        </div>
       )}
+      {loginDialog}
     </div>
   );
 }

@@ -1,16 +1,23 @@
-import { useEffect, useState, useCallback, useRef, useMemo } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useResumeStore } from "@core/stores/resumeStore";
-import { resumeToPlainText, sectionHasContent, orderSectionKeys, moveSectionKey, SECTION_ORDER_KEY } from "@core/services/resumeService";
+import { sectionHasContent, orderSectionKeys, moveSectionKey, SECTION_ORDER_KEY } from "@core/services/resumeService";
+import { applyPolishTarget, buildPolishTargets, buildResumeContext } from "@core/services/polish";
 import { exportToPDF } from "@core/services/pdfService";
 import { exportResumeToDocx } from "@core/services/docxService";
 import SectionForm from "@web/components/SectionForm";
 import ConfirmDialog from "@web/components/ConfirmDialog";
 import LoadingDots from "@web/components/LoadingDots";
+import PolishSectionCard from "@web/components/PolishSectionCard";
+import ResumeVariantBar from "@web/components/ResumeVariantBar";
 import { useEntrance, entrance } from "@web/hooks/useEntrance";
 import { DocIcon } from "@web/components/EmptyIcons";
-import { createDefaultContent } from "@core/models/section";
-import { notifyIfUnauthorized } from "@core/api/client";
+import { createDefaultContent, normalizeSkillsData, LEVEL_LABELS } from "@core/models/section";
+import SkillsSectionForm from "@web/components/SkillsSectionForm";
+import SummarySectionForm from "@web/components/SummarySectionForm";
+import RichText from "@web/components/RichText";
+import { setStudyFocus, clearStudyFocus } from "@core/services/studyFocus";
+import type { PolishTarget } from "@core/services/polish";
 import type { Sections } from "@core/models/section";
 
 type TabKey = "edit" | "polish" | "preview";
@@ -26,57 +33,6 @@ function Toast({ message, onClose }: { message: string; onClose: () => void }) {
       {message}
     </div>
   );
-}
-
-/** Consume SSE stream from /api/ai/polish/stream */
-async function streamPolish(
-  sectionTitle: string,
-  content: string,
-  targetPosition: string,
-  onToken: (text: string) => void,
-  signal?: AbortSignal,
-): Promise<string> {
-  const resp = await fetch("/api/ai/polish/stream", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ section_title: sectionTitle, content, target_position: targetPosition }),
-    signal,
-  });
-  notifyIfUnauthorized(resp);
-  if (!resp.ok) throw new Error("Stream request failed");
-
-  const reader = resp.body!.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let full = "";
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    const lines = buffer.split("\n");
-    buffer = lines.pop() || "";
-    for (const line of lines) {
-      if (line.startsWith("data: ")) {
-        try {
-          const parsed = JSON.parse(line.slice(6));
-          if (parsed.error) {
-            throw new Error(parsed.error);
-          }
-          if (parsed.content) {
-            full += parsed.content;
-            onToken(parsed.content);
-          }
-        } catch (e) {
-          if (e instanceof Error) throw e;
-          /* skip malformed */
-        }
-      }
-    }
-  }
-
-  return full;
 }
 
 const SECTION_GROUPS = [
@@ -116,8 +72,18 @@ export default function ResumeEditor() {
   const [toast, setToast] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
-  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [loadAttempted, setLoadAttempted] = useState(false);
+  const [exportingPDF, setExportingPDF] = useState(false);
+  const [pendingLeave, setPendingLeave] = useState<string | null>(null);
   const [confirmDeleteSection, setConfirmDeleteSection] = useState<{ key: string; title: string } | null>(null);
+
+  // 学习计时归属：这份简历（标题加载后覆盖路由的默认标签）
+  useEffect(() => {
+    if (!id) return;
+    const path = `/resumes/${id}`;
+    setStudyFocus({ path, key: `resume:${id}`, label: title || (id === "new" ? "新建简历" : "简历") });
+    return () => clearStudyFocus(path);
+  }, [id, title]);
 
   // Reset dirty on initial load
   useEffect(() => {
@@ -131,6 +97,12 @@ export default function ResumeEditor() {
     if (!dirty) setDirty(true);
   }, [dirty]);
 
+  /** 有未保存修改时先确认；force = 数据已经没了（删版本），必须直接走 */
+  const requestLeave = useCallback((to: string, force = false) => {
+    if (dirty && !force) setPendingLeave(to);
+    else navigate(to);
+  }, [dirty, navigate]);
+
   // beforeunload — warn on tab close / refresh
   useEffect(() => {
     const handler = (e: BeforeUnloadEvent) => {
@@ -143,13 +115,6 @@ export default function ResumeEditor() {
     return () => window.removeEventListener("beforeunload", handler);
   }, [dirty]);
 
-  // Reset dirty on initial load
-
-  // Polish state
-  const [polishingFull, setPolishingFull] = useState(false);
-  const [polishFullText, setPolishFullText] = useState("");
-  const [polishFullResult, setPolishFullResult] = useState<string | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
   const { mounted } = useEntrance();
 
   const isNew = id === "new";
@@ -157,7 +122,9 @@ export default function ResumeEditor() {
   useEffect(() => {
     fetchTemplates();
     if (id && id !== "new") {
-      fetchResume(Number(id));
+      fetchResume(Number(id)).finally(() => setLoadAttempted(true));
+    } else {
+      setLoadAttempted(true);
     }
   }, [id]);
 
@@ -195,7 +162,8 @@ export default function ResumeEditor() {
     sectionContents[SECTION_ORDER_KEY],
   ).map((k) => unorderedSections.find((s) => s.key === k)!);
 
-  const fullResumeText = useMemo(() => resumeToPlainText(sectionContents), [sectionContents]);
+  const polishTargets = useMemo(() => buildPolishTargets(sectionContents), [sectionContents]);
+  const resumeContext = useMemo(() => buildResumeContext(sectionContents), [sectionContents]);
   const filledCount = displaySections.filter((s) => sectionHasContent(s.key, s.data)).length;
 
   const handleContentChange = (key: string, data: unknown) => {
@@ -258,8 +226,9 @@ export default function ResumeEditor() {
     setSectionContents(newContents);
   };
 
-  const handleExportPDF = () => {
+  const handleExportPDF = async () => {
     if (!currentResume && !isNew) return;
+    if (exportingPDF) return;
     const resumeData = currentResume || {
       id: 0,
       title,
@@ -272,7 +241,13 @@ export default function ResumeEditor() {
     };
     const tmpl = template || templates[0];
     if (!tmpl) return;
-    exportToPDF(resumeData, tmpl, displaySections);
+    // 渲染在 worker 里要 5 秒左右，期间按钮置灰避免重复点击
+    setExportingPDF(true);
+    try {
+      await exportToPDF(resumeData, tmpl, displaySections);
+    } finally {
+      setExportingPDF(false);
+    }
   };
 
   const handleExportWord = () => {
@@ -280,69 +255,36 @@ export default function ResumeEditor() {
     exportResumeToDocx(title || "简历", tmpl?.structure.style?.primary_color, displaySections);
   };
 
-  const handleExportBOSS = () => {
-    const text = resumeToPlainText(sectionContents);
-    navigator.clipboard.writeText(text).then(() => {
-      alert("简历文本已复制到剪贴板，可直接粘贴到 BOSS直聘 简历编辑页");
-    }).catch(() => {
-      // Fallback for non-HTTPS environments
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.left = "-9999px";
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
-      alert("简历文本已复制到剪贴板");
-    });
-  };
-
-  const handleFullPolish = async () => {
-    if (!fullResumeText.trim()) return;
-
-    if (abortRef.current) abortRef.current.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    setPolishingFull(true);
-    setPolishFullText("");
-    setPolishFullResult(null);
-
-    try {
-      const result = await streamPolish(
-        "完整简历",
-        fullResumeText,
-        targetPosition,
-        (token) => {
-          setPolishFullText((prev) => prev + token);
-        },
-        controller.signal,
-      );
-      if (!result || !result.trim()) {
-        setToast("AI 返回内容为空，请稍后重试");
-        setPolishFullResult(null);
-      } else {
-        setPolishFullResult(result);
-      }
-      setPolishFullText("");
-    } catch (err: unknown) {
-      if (err instanceof Error && err.name === "AbortError") return;
-      setToast("润色失败，请重试");
-    } finally {
-      setPolishingFull(false);
-      if (abortRef.current === controller) abortRef.current = null;
-    }
+  // text 已由卡片清洗过（应用时）或就是原文（撤销时），这里不能二次清洗
+  const handleApplyPolish = (target: PolishTarget, text: string) => {
+    setSectionContents((prev) => applyPolishTarget(prev, target, text));
+    markDirty();
   };
 
   const extraSections = AVAILABLE_SECTION_TYPES.filter(
     (s) => !templateSections.find((ts) => ts.key === s.key) && sectionContents[s.key] === undefined
   );
 
-  if (!isNew && !currentResume && loading) {
+  if (!isNew && !currentResume && (loading || !loadAttempted)) {
     return (
       <div className="flex justify-center py-12">
         <LoadingDots />
+      </div>
+    );
+  }
+
+  // 拉取失败（404 / 已删除）时以前会掉进空编辑器；给明确的空态和出口
+  if (!isNew && !currentResume) {
+    return (
+      <div className="text-center py-16 animate-fade-in">
+        <p className="text-lg font-semibold text-ink mb-1">简历不存在或已删除</p>
+        <p className="text-sm text-slate mb-5">它可能已经被删除，或者链接里的 ID 不对。</p>
+        <button
+          onClick={() => navigate("/resumes")}
+          className="bg-blue text-white rounded-full px-5 py-2 text-sm font-semibold hover:bg-blue/90 transition-colors active:scale-95"
+        >
+          返回简历列表
+        </button>
       </div>
     );
   }
@@ -375,7 +317,7 @@ export default function ResumeEditor() {
     if (!data) return null;
     const s = data as { content?: string };
     if (!s.content?.trim()) return null;
-    return <p className="text-sm text-charcoal whitespace-pre-wrap leading-relaxed mb-6">{s.content}</p>;
+    return <RichText text={s.content} className="text-sm text-charcoal leading-relaxed mb-6" />;
   }
 
   function renderExperiencePreview(data: unknown) {
@@ -392,7 +334,7 @@ export default function ResumeEditor() {
               </span>
             </div>
             {item.position && <p className="text-xs text-slate">{item.position}</p>}
-            {item.description && <p className="text-sm text-charcoal whitespace-pre-wrap leading-relaxed mt-1">{item.description}</p>}
+            {item.description && <RichText text={item.description} className="text-sm text-charcoal leading-relaxed mt-1" />}
           </div>
         ))}
       </div>
@@ -420,8 +362,15 @@ export default function ResumeEditor() {
   }
 
   function renderSkillsPreview(data: unknown) {
-    const items = data as Array<{ id?: string; name?: string; level?: string }> | undefined;
-    if (!items?.length) return null;
+    const { items, description } = normalizeSkillsData(data);
+    if (description.trim()) {
+      return (
+        <div className="text-sm text-charcoal leading-relaxed mb-6">
+          <RichText text={description} />
+        </div>
+      );
+    }
+    if (!items.length) return null;
     return (
       <div className="flex flex-wrap gap-2 mb-6">
         {items.map((item) => (
@@ -430,7 +379,7 @@ export default function ResumeEditor() {
             className="inline-flex items-center gap-1.5 bg-surface border border-hairline rounded-full px-3 py-1 text-xs"
           >
             <span>{item.name}</span>
-            {item.level && <span className="text-muted">· {item.level}</span>}
+            {item.level && <span className="text-muted">· {LEVEL_LABELS[item.level] || item.level}</span>}
           </span>
         ))}
       </div>
@@ -449,7 +398,7 @@ export default function ResumeEditor() {
               {item.role && <span className="text-xs text-slate">{item.role}</span>}
             </div>
             {item.tech_stack && <p className="text-xs text-muted mt-0.5">技术栈：{item.tech_stack}</p>}
-            {item.description && <p className="text-sm text-charcoal whitespace-pre-wrap leading-relaxed mt-1">{item.description}</p>}
+            {item.description && <RichText text={item.description} className="text-sm text-charcoal leading-relaxed mt-1" />}
             {item.url && (
               <a href={item.url} className="text-xs text-blue hover:underline mt-0.5 inline-block" target="_blank" rel="noreferrer">
                 {item.url}
@@ -485,7 +434,7 @@ export default function ResumeEditor() {
         {items.map((item) => (
           <span key={item.id || ""} className="inline-flex items-center gap-1.5 bg-surface border border-hairline rounded-full px-3 py-1 text-xs">
             <span>{item.name}</span>
-            {item.proficiency && <span className="text-muted">· {item.proficiency}</span>}
+            {item.proficiency && <span className="text-muted">· {LEVEL_LABELS[item.proficiency] || item.proficiency}</span>}
           </span>
         ))}
       </div>
@@ -513,7 +462,7 @@ export default function ResumeEditor() {
       {/* Title bar */}
       <div className="flex items-center justify-between mb-6 animate-fade-in">
         <div className="flex items-center gap-3">
-          <button onClick={() => { if (dirty) { setConfirmLeave(true); } else { navigate("/resumes"); } }} className="text-slate hover:text-ink text-sm transition-all hover:gap-1 active:scale-95 inline-flex items-center gap-0.5">
+          <button onClick={() => requestLeave("/resumes")} className="text-slate hover:text-ink text-sm transition-all hover:gap-1 active:scale-95 inline-flex items-center gap-0.5">
             &larr; 返回
           </button>
           <input
@@ -542,9 +491,10 @@ export default function ResumeEditor() {
           </button>
           <button
             onClick={handleExportPDF}
-            className="bg-transparent text-ink border border-hairline rounded-full px-5 py-2 font-semibold text-sm hover:bg-surface transition-all active:scale-95"
+            disabled={exportingPDF}
+            className="bg-transparent text-ink border border-hairline rounded-full px-5 py-2 font-semibold text-sm hover:bg-surface transition-all active:scale-95 disabled:opacity-50"
           >
-            导出 PDF
+            {exportingPDF ? "生成中…" : "导出 PDF"}
           </button>
           <button
             onClick={handleExportWord}
@@ -552,14 +502,16 @@ export default function ResumeEditor() {
           >
             导出 Word
           </button>
-          <button
-            onClick={handleExportBOSS}
-            className="bg-transparent text-ink border border-hairline rounded-full px-5 py-2 font-semibold text-sm hover:bg-surface transition-all active:scale-95"
-          >
-            导出为 BOSS 格式
-          </button>
         </div>
       </div>
+
+      {/* 基础版本 / 岗位版本（游客示例 id<0 不显示） */}
+      {!isNew && currentResume && currentResume.id > 0 && (
+        <ResumeVariantBar
+          resume={currentResume}
+          onSwitch={(rid, force) => requestLeave(`/resumes/${rid}`, force)}
+        />
+      )}
 
       {/* Tab bar */}
       <div className="flex items-center gap-1 mb-6 bg-surface rounded-full p-1 w-fit" style={entrance(mounted, 0.05)}>
@@ -636,11 +588,31 @@ export default function ResumeEditor() {
                       )}
                     </div>
                   </div>
-                  <SectionForm
-                    sectionKey={sec.key}
-                    data={data}
-                    onChange={(d) => handleContentChange(sec.key, d)}
-                  />
+                  {sec.key === "skills" ? (
+                    <SkillsSectionForm
+                      data={normalizeSkillsData(data)}
+                      onChange={(d) => handleContentChange("skills", d)}
+                      resumeContext={resumeContext}
+                      targetPosition={targetPosition}
+                      targetCompany={targetCompany}
+                      jdAnalysisId={currentResume?.jd_analysis_id ?? null}
+                    />
+                  ) : sec.key === "summary" ? (
+                    <SummarySectionForm
+                      data={data as { content: string }}
+                      onChange={(d) => handleContentChange("summary", d)}
+                      resumeContext={resumeContext}
+                      targetPosition={targetPosition}
+                      targetCompany={targetCompany}
+                      jdAnalysisId={currentResume?.jd_analysis_id ?? null}
+                    />
+                  ) : (
+                    <SectionForm
+                      sectionKey={sec.key}
+                      data={data}
+                      onChange={(d) => handleContentChange(sec.key, d)}
+                    />
+                  )}
                 </div>
               );
             })}
@@ -730,7 +702,12 @@ export default function ResumeEditor() {
                   <label className="text-xs text-muted block mb-1">目标职位</label>
                   <input
                     value={targetPosition}
-                    onChange={(e) => { setTargetPosition(e.target.value); markDirty(); }}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setTargetPosition(v);
+                      setTitle(v); // 简历名称跟随目标职位
+                      markDirty();
+                    }}
                     placeholder="例如：高级前端工程师"
                     className="w-full border border-hairline rounded-lg px-3 py-2 text-sm outline-none focus:border-blue transition-colors"
                   />
@@ -754,57 +731,44 @@ export default function ResumeEditor() {
 
       {/* ── AI Polish tab ─────────────────────────────────────────── */}
       {activeTab === "polish" && (
-        <div className="space-y-4">
-          <div className="bg-canvas rounded-xl border border-hairline p-5 transition-all duration-200 hover:border-blue/20" style={entrance(mounted, 0.1)}>
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="font-semibold text-sm text-ink">AI 简历润色</h3>
-              <button
-                onClick={handleFullPolish}
-                disabled={polishingFull || !fullResumeText.trim()}
-                className="bg-blue text-white rounded-full px-5 py-2 font-semibold text-sm hover:bg-blue/90 active:scale-95 disabled:opacity-50 transition-all"
-              >
-                {polishingFull ? (
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="w-1.5 h-1.5 bg-white/60 rounded-full animate-bounce" />
-                    <span className="w-1.5 h-1.5 bg-white/60 rounded-full animate-bounce [animation-delay:0.15s]" />
-                    <span className="w-1.5 h-1.5 bg-white/60 rounded-full animate-bounce [animation-delay:0.3s]" />
-                    润色中...
-                  </span>
-                ) : (
-                  "AI 润色全文"
-                )}
-              </button>
+        <div className="max-w-3xl">
+          <div className="flex items-start justify-between mb-5" style={entrance(mounted, 0.1)}>
+            <div>
+              <h3 className="font-semibold text-sm text-ink">按区块润色</h3>
+              <p className="text-xs text-slate mt-1">
+                AI 只改写措辞，不新增原文没有的事实、技术或数字；缺失的指标会标成「[待补：具体指标]」。
+              </p>
             </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <p className="text-xs text-muted mb-1">原文</p>
-                <div className="text-sm text-slate whitespace-pre-wrap bg-surface rounded-lg p-3 min-h-[300px] max-h-[500px] overflow-y-auto border border-hairline">
-                  {fullResumeText || "暂无内容，请先在编辑页填写简历"}
-                </div>
-              </div>
-
-              <div>
-                <p className="text-xs text-muted mb-1">
-                  {polishingFull ? "AI 生成中..." : polishFullResult ? "润色结果" : "润色结果"}
-                </p>
-                {polishingFull ? (
-                  <div className="text-sm text-charcoal whitespace-pre-wrap bg-blue-light/30 rounded-lg p-3 min-h-[300px] max-h-[500px] overflow-y-auto border border-blue/20">
-                    {polishFullText || "正在生成..."}
-                    <span className="inline-block w-0.5 h-4 bg-blue ml-0.5 animate-pulse" />
-                  </div>
-                ) : polishFullResult ? (
-                  <div className="text-sm text-charcoal whitespace-pre-wrap bg-blue-light/30 rounded-lg p-3 min-h-[300px] max-h-[500px] overflow-y-auto border border-blue/20">
-                    {polishFullResult}
-                  </div>
-                ) : (
-                  <div className="text-sm text-muted bg-surface rounded-lg p-3 min-h-[300px] border border-hairline flex items-center justify-center">
-                    点击「AI 润色全文」获取优化建议
-                  </div>
-                )}
-              </div>
-            </div>
+            <span
+              className={`shrink-0 text-xs rounded-full px-3 py-1 ${
+                currentResume?.jd_analysis_id
+                  ? "bg-blue-light text-blue"
+                  : "bg-surface text-slate border border-hairline"
+              }`}
+            >
+              {currentResume?.jd_analysis_id ? "按目标 JD 润色" : "通用润色"}
+            </span>
           </div>
+
+          {polishTargets.length === 0 ? (
+            <div className="bg-canvas rounded-xl border border-hairline p-10 text-center text-sm text-muted">
+              还没有可润色的内容。先在「编辑」页填写个人摘要、工作经历或项目描述。
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {polishTargets.map((target) => (
+                <PolishSectionCard
+                  key={target.id}
+                  target={target}
+                  resumeContext={resumeContext}
+                  targetPosition={targetPosition}
+                  targetCompany={targetCompany}
+                  jdAnalysisId={currentResume?.jd_analysis_id ?? null}
+                  onApply={handleApplyPolish}
+                />
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -837,18 +801,19 @@ export default function ResumeEditor() {
 
       {/* Confirm leave without saving */}
       <ConfirmDialog
-        open={confirmLeave}
+        open={pendingLeave !== null}
         title="未保存的更改"
         message="你有未保存的更改，离开后将丢失。确定要离开吗？"
         confirmLabel="离开"
         cancelLabel="继续编辑"
         danger={false}
         onConfirm={() => {
-          setConfirmLeave(false);
+          const to = pendingLeave;
+          setPendingLeave(null);
           setDirty(false);
-          navigate("/resumes");
+          if (to) navigate(to);
         }}
-        onCancel={() => setConfirmLeave(false)}
+        onCancel={() => setPendingLeave(null)}
       />
 
       {/* Confirm section deletion */}

@@ -17,7 +17,7 @@ export const TOURS = {
   welcome: [
     {
       anchor: null,
-      title: "欢迎使用 Resume Pro",
+      title: "欢迎使用职树",
       body: "带 AI 的求职工作台：写简历 → 分析 JD → 学技能 → 刷题和模拟面试，这条线走完就算上手了。30 秒带你认一下界面。",
       side: "bottom",
       align: "center",
@@ -69,18 +69,36 @@ export const TOURS = {
       align: "start",
     },
     {
-      anchor: "jd-questions",
-      title: "JD 专属题",
-      body: "「去出题」会让题目带上这份 JD 的岗位和技术栈语境，出好的题落回这里；攒够了可以导出含答案的复习卷。",
+      anchor: "jd-history",
+      title: "分析历史",
+      body: "每次分析都留档：点一条就切回它的技术栈和解读，随时改名、删掉不要的。",
+      side: "bottom",
+      align: "start",
+    },
+  ],
+
+  /** 第一次进费曼房间：讲什么、绿点是什么、怎么发第一段讲解 */
+  "feynman-room": [
+    {
+      anchor: "feynman-graph",
+      title: "先选一个主题",
+      body: "图谱里第二层就是能讲的主题，点一个就开讲。第三层是它的子点，只用来标覆盖。",
       side: "bottom",
       align: "start",
     },
     {
-      anchor: "jd-history",
-      title: "分析历史",
-      body: "每次分析都留档：点一条就切回它的技术栈和专属题，随时改名、删掉不要的。",
+      anchor: "feynman-coverage",
+      title: "绿点 = 讲到了",
+      body: "第三层子点讲到就变绿，没讲到是空心虚线。覆盖率会算进这个主题的最终得分 —— 讲全比讲深更重要。",
       side: "bottom",
       align: "start",
+    },
+    {
+      anchor: "feynman-input",
+      title: "用自己的话讲一遍",
+      body: "房间按五维诊断（准确性 / 无术语简化 / 因果结构 / 边界与反例 / 迁移举例），再追问最该补的那一点。",
+      side: "top",
+      align: "center",
     },
   ],
 } satisfies Record<string, TourStepDef[]>;
