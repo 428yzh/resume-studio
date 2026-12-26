@@ -79,11 +79,24 @@ export default function FloatingNote({ initialText, onSave, posKey, onClose }: F
   };
 
   // 面板切到别的单元时正文跟着换（同一单元的重渲染不动它，避免打字被打断）
+  // 注意：onSave 回写后父组件会把 initialText 更新成我们刚保存的文本，不能顺手把 active 重置为 0
   useEffect(() => {
     setLines((prev) => (prev.join("\n") === initialText ? prev : splitLines(initialText)));
-    setActive(0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialText, posKey]);
+  }, [initialText]);
+
+  // 只有切单元（posKey 变化）才回到第一行
+  const prevPosKey = useRef(posKey);
+  useEffect(() => {
+    if (prevPosKey.current !== posKey) {
+      prevPosKey.current = posKey;
+      setActive(0);
+    }
+  }, [posKey]);
+
+  // 行数变少时把活动行夹回有效范围
+  useEffect(() => {
+    if (active >= lines.length) setActive(Math.max(0, lines.length - 1));
+  }, [active, lines.length]);
 
   // 切行 / 工具栏插入后：聚焦、恢复光标、自适应高度
   useEffect(() => {

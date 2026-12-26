@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import FloatingNote from "@web/components/FloatingNote";
@@ -115,6 +115,25 @@ describe("FloatingNote 实时渲染 Markdown 编辑器", () => {
     key("ArrowUp");
     expect(activeTextarea().value).toBe("第一行");
     expect(activeTextarea().selectionStart).toBe(1);
+  });
+
+  it("保存回写（initialText 跟着更新）后光标仍停在当前行，不跳回第一行", () => {
+    vi.useFakeTimers();
+    try {
+      function Host() {
+        const [text, setText] = useState("第一行\n第二行");
+        return <FloatingNote initialText={text} onSave={(t) => setText(t)} posKey="test_note" onClose={() => {}} />;
+      }
+      act(() => root.render(<Host />));
+      clickRenderedLine(1);
+      activeTextarea().setSelectionRange(3, 3);
+      typeRaw("第二行改");
+      act(() => { vi.advanceTimersByTime(400); }); // 防抖触发 onSave → 父组件回写 initialText
+      expect(activeTextarea().value).toBe("第二行改");
+      expect(host.querySelector('[data-note-line="0"]')?.textContent).toBe("第一行");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("编辑后 400ms 防抖自动保存整篇文本（含换行）", () => {
