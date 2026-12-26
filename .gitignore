@@ -63,3 +63,8 @@ design/promo-2026-11-10/video/frames-wide/
 /frontend/promo-render/
 frontend/playwright.render.config.mjs
 frontend/.perf*.cjs
+
+# 评测临时结果 / 人工复核记录（非数据集）
+backend/tests/evals/explain/*.md
+backend/tests/evals/explain/27-step3-*
+backend/tests/evals/feynman/*.md
