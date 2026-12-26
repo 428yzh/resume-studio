@@ -25,6 +25,9 @@ logs/
 backend/logs/
 *.log
 
+# 评测报告是产物（基线数字记在 CLAUDE.md / 决策文档里）
+backend/tests/evals/reports/
+
 # Claude Code local config
 .claude/
 
@@ -45,3 +48,18 @@ frontend/playwright-report/
 /vision.js
 /backend/search.js
 /backend/smoke_topic_id.txt
+
+# 视频渲染中间帧（可重新生成）
+design/promo-2026-11-10/video/frames/
+design/promo-2026-11-10/video/frames-wide/
+
+# 设计稿 / 测试文档 / 本地一次性产物（磁盘保留，不进版本库）
+/design/
+/功能测试用例.xlsx
+/功能测试脑图.xmind
+/TOKEN_USAGE.md
+/test-results/
+/backend/data/
+/frontend/promo-render/
+frontend/playwright.render.config.mjs
+frontend/.perf*.cjs
