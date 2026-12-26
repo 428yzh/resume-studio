@@ -4,10 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import FloatingNote from "@web/components/FloatingNote";
 
 /**
- * 随手记 = 轻量 Markdown 编辑器：编辑/预览切换 + 工具栏（加粗 / 标题 / 列表）。
- * 预览复用 MarkdownContent（react-markdown + remark-gfm），不再自己写解析。
+ * 随手记 = 实时渲染 Markdown 编辑器：
+ * 光标所在行显示源格式（`## 标题`），其它行实时渲染；换行 / 点别的行就渲染上一行。
  */
-describe("FloatingNote markdown 编辑器", () => {
+describe("FloatingNote 实时渲染 Markdown 编辑器", () => {
   let host: HTMLDivElement;
   let root: Root;
 
@@ -18,12 +18,21 @@ describe("FloatingNote markdown 编辑器", () => {
       );
     });
 
-  const typeText = (value: string) => {
-    const el = host.querySelector("textarea")!;
+  const activeTextarea = () => host.querySelector("textarea")!;
+
+  const typeRaw = (value: string) => {
+    const el = activeTextarea();
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
     act(() => {
       setter.call(el, value);
       el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+
+  const key = (k: string) => {
+    const el = activeTextarea();
+    act(() => {
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
     });
   };
 
@@ -32,6 +41,14 @@ describe("FloatingNote markdown 编辑器", () => {
     expect(btn, `找不到按钮：${label}`).toBeTruthy();
     act(() => {
       btn.click();
+    });
+  };
+
+  const clickRenderedLine = (idx: number) => {
+    const el = host.querySelector(`[data-note-line="${idx}"]`) as HTMLElement;
+    expect(el, `找不到已渲染行：${idx}`).toBeTruthy();
+    act(() => {
+      el.click();
     });
   };
 
@@ -48,66 +65,71 @@ describe("FloatingNote markdown 编辑器", () => {
     host.remove();
   });
 
-  it("编辑态显示 textarea；切到预览后按 Markdown 渲染，再切回恢复编辑", () => {
-    render("**重点** 和列表\n- 第一项");
+  it("当前行是源格式、其它行实时渲染；点已渲染行切换为编辑该行", () => {
+    render("## 标题\n**粗体** 正文");
 
-    expect(host.querySelector("textarea")).toBeTruthy();
-    clickButton("预览");
-    expect(host.querySelector("textarea")).toBeNull();
-    expect(host.querySelector("strong")?.textContent).toBe("重点");
-    expect(host.querySelector("li")?.textContent).toBe("第一项");
+    // 第 1 行是活动行：textarea 里是原文，尚未渲染成 h2
+    expect(activeTextarea().value).toBe("## 标题");
+    expect(host.querySelector("h2")).toBeNull();
+    // 第 2 行已渲染
+    expect(host.querySelector("strong")?.textContent).toBe("粗体");
 
-    clickButton("编辑");
-    expect(host.querySelector("textarea")).toBeTruthy();
+    clickRenderedLine(1);
+    // 第 2 行变成源格式编辑，第 1 行渲染出 h2
+    expect(activeTextarea().value).toBe("**粗体** 正文");
+    expect(host.querySelector("h2")?.textContent).toBe("标题");
   });
 
-  it("加粗按钮：有选区时用 ** 包裹选区，无选区时插入空加粗并把光标放中间", () => {
+  it("回车在光标处拆行并进入下一行；行首 Backspace 合并回上一行", () => {
     render("hello world");
-    const el = host.querySelector("textarea")!;
-    el.setSelectionRange(6, 11); // "world"
-    clickButton("加粗");
-    expect(el.value).toBe("hello **world**");
+    const el = activeTextarea();
+    el.setSelectionRange(5, 5);
+    key("Enter");
+    expect(activeTextarea().value).toBe(" world");
+    expect(activeTextarea().selectionStart).toBe(0);
+    // 上半句已渲染
+    expect(host.querySelector('[data-note-line="0"]')?.textContent).toBe("hello");
 
-    const el2 = host.querySelector("textarea")!;
-    el2.setSelectionRange(0, 0);
-    clickButton("加粗");
-    expect(el2.value).toBe("****hello **world**");
-    expect(el2.selectionStart).toBe(2);
+    key("Backspace"); // 光标在行首
+    expect(activeTextarea().value).toBe("hello world");
+    expect(activeTextarea().selectionStart).toBe(5);
   });
 
-  it("标题 / 无序列表 / 有序列表按钮：在当前行行首加前缀（已存在则不重复加）", () => {
-    render("第一行\n第二行");
-    const el = host.querySelector("textarea")!;
-    el.setSelectionRange(5, 5); // 第二行行首附近
+  it("工具栏只作用于当前行：加粗选区 / 行首加标题前缀（已存在不重复）", () => {
+    render("第一行");
+    activeTextarea().setSelectionRange(0, 3);
+    clickButton("加粗");
+    expect(activeTextarea().value).toBe("**第一行**");
     clickButton("标题");
-    expect(el.value).toBe("第一行\n# 第二行");
-
-    clickButton("标题"); // 再点不重复
-    expect(el.value).toBe("第一行\n# 第二行");
-
-    const el2 = host.querySelector("textarea")!;
-    el2.setSelectionRange(0, 0);
-    clickButton("无序列表");
-    expect(el2.value).toBe("- 第一行\n# 第二行");
-
-    const el3 = host.querySelector("textarea")!;
-    el3.setSelectionRange(0, 0);
-    clickButton("有序列表");
-    expect(el3.value).toBe("1. - 第一行\n# 第二行");
+    expect(activeTextarea().value).toBe("# **第一行**");
+    clickButton("标题");
+    expect(activeTextarea().value).toBe("# **第一行**");
   });
 
-  it("编辑后 400ms 防抖自动保存（原有待存逻辑保留）", () => {
+  it("上下方向键切换活动行，并按列号定位光标", () => {
+    render("第一行\n第二行内容");
+    activeTextarea().setSelectionRange(1, 1);
+    key("ArrowDown");
+    expect(activeTextarea().value).toBe("第二行内容");
+    expect(activeTextarea().selectionStart).toBe(1);
+    key("ArrowUp");
+    expect(activeTextarea().value).toBe("第一行");
+    expect(activeTextarea().selectionStart).toBe(1);
+  });
+
+  it("编辑后 400ms 防抖自动保存整篇文本（含换行）", () => {
     vi.useFakeTimers();
     try {
       const onSave = vi.fn();
       render("旧内容", onSave);
-      typeText("新内容 **加粗**");
-      // 初始挂载也会触发一次 onSave("旧内容")，等它先跑完
-      act(() => { vi.advanceTimersByTime(400); });
+      act(() => { vi.advanceTimersByTime(400); }); // 初始挂载那一次
       onSave.mockClear();
-      typeText("新内容 **加粗** 敲完");
+      typeRaw("新内容 **加粗**");
+      activeTextarea().setSelectionRange(activeTextarea().value.length, activeTextarea().value.length);
+      key("Enter");
+      key("Backspace"); // 触发 lines 变化，但最终文本回到加入后的值
       act(() => { vi.advanceTimersByTime(400); });
-      expect(onSave).toHaveBeenLastCalledWith("新内容 **加粗** 敲完");
+      expect(onSave).toHaveBeenLastCalledWith("新内容 **加粗**");
     } finally {
       vi.useRealTimers();
     }

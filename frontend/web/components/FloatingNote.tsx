@@ -14,7 +14,12 @@ interface FloatingNoteProps {
 
 type MdAction = "bold" | "heading" | "bullet" | "ordered";
 
-/** 在原文上执行工具栏动作，返回新文本与新光标位置（纯函数，可单测） */
+function splitLines(text: string): string[] {
+  const parts = text.replace(/\r\n?/g, "\n").split("\n");
+  return parts.length ? parts : [""];
+}
+
+/** 在单行原文上执行工具栏动作，返回新文本与新光标位置（纯函数，可单测） */
 export function applyMdAction(
   text: string,
   start: number,
@@ -29,9 +34,7 @@ export function applyMdAction(
     const next = `${text.slice(0, start)}**${text.slice(start, end)}**${text.slice(end)}`;
     return { next, start: start + 2, end: end + 2 };
   }
-  const lineStart = text.lastIndexOf("\n", start - 1) + 1;
-  const lineEndIdx = text.indexOf("\n", start);
-  const line = text.slice(lineStart, lineEndIdx === -1 ? text.length : lineEndIdx);
+  const line = text;
   const exists =
     action === "heading"
       ? /^#{1,6}\s/.test(line)
@@ -40,14 +43,17 @@ export function applyMdAction(
         : /^\d+[.)]\s/.test(line);
   if (exists) return { next: text, start, end };
   const prefix = action === "heading" ? "# " : action === "bullet" ? "- " : "1. ";
-  const next = text.slice(0, lineStart) + prefix + text.slice(lineStart);
-  return { next, start: start + prefix.length, end: end + prefix.length };
+  return { next: prefix + text, start: start + prefix.length, end: end + prefix.length };
 }
 
-/** 可拖动的漂浮便签 — 随手记录技术名词和笔记（轻量 Markdown 编辑器） */
+/**
+ * 可拖动的漂浮便签（随手记）— 实时渲染 Markdown 编辑器：
+ * 光标所在的那一行显示原文（如 `## 标题`），其它行实时按 Markdown 渲染；
+ * 点到哪一行就编辑哪一行，回车拆行、行首退格合并回上一行。
+ */
 export default function FloatingNote({ initialText, onSave, posKey, onClose }: FloatingNoteProps) {
-  const [text, setText] = useState(initialText);
-  const [preview, setPreview] = useState(false);
+  const [lines, setLines] = useState<string[]>(() => splitLines(initialText));
+  const [active, setActive] = useState(0);
   const [pos, setPos] = useState(() => {
     try {
       const saved = localStorage.getItem(`${posKey}_pos`);
@@ -74,27 +80,100 @@ export default function FloatingNote({ initialText, onSave, posKey, onClose }: F
 
   // 面板切到别的单元时正文跟着换（同一单元的重渲染不动它，避免打字被打断）
   useEffect(() => {
-    setText(initialText);
-    setPreview(false);
+    setLines((prev) => (prev.join("\n") === initialText ? prev : splitLines(initialText)));
+    setActive(0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialText, posKey]);
 
-  // 工具栏插入后恢复光标（受控 textarea 重渲染后再定位）
+  // 切行 / 工具栏插入后：聚焦、恢复光标、自适应高度
   useEffect(() => {
-    const sel = pendingSel.current;
-    if (sel && textareaRef.current) {
-      textareaRef.current.setSelectionRange(sel.start, sel.end);
+    const ta = textareaRef.current;
+    if (!ta) return;
+    ta.focus();
+    if (pendingSel.current) {
+      const start = Math.min(pendingSel.current.start, ta.value.length);
+      const end = Math.min(pendingSel.current.end, ta.value.length);
+      ta.setSelectionRange(start, end);
       pendingSel.current = null;
     }
-  }, [text]);
+    ta.style.height = "auto";
+    if (ta.scrollHeight) ta.style.height = `${ta.scrollHeight}px`;
+  }, [active, lines]);
 
   const runAction = useCallback((action: MdAction) => {
     const el = textareaRef.current;
     if (!el) return;
-    const res = applyMdAction(text, el.selectionStart, el.selectionEnd, action);
+    const line = lines[active] ?? "";
+    const res = applyMdAction(line, el.selectionStart, el.selectionEnd, action);
     pendingSel.current = { start: res.start, end: res.end };
-    setText(res.next);
-  }, [text]);
+    setLines((prev) => prev.map((l, i) => (i === active ? res.next : l)));
+  }, [lines, active]);
 
+  const activateLine = useCallback((idx: number) => {
+    const line = lines[idx] ?? "";
+    pendingSel.current = { start: line.length, end: line.length };
+    setActive(idx);
+  }, [lines]);
+
+  const handleActiveChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const v = e.target.value;
+    if (!v.includes("\n")) {
+      setLines((prev) => prev.map((l, i) => (i === active ? v : l)));
+      return;
+    }
+    // 多行粘贴：拆成多行，光标落到最后一段末尾
+    const parts = v.split("\n");
+    setLines((prev) => [...prev.slice(0, active), ...parts, ...prev.slice(active + 1)]);
+    pendingSel.current = { start: parts[parts.length - 1].length, end: parts[parts.length - 1].length };
+    setActive(active + parts.length - 1);
+  };
+
+  const handleActiveKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    const el = e.currentTarget;
+    const line = lines[active] ?? "";
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const left = line.slice(0, start);
+      const right = line.slice(end);
+      setLines((prev) => [...prev.slice(0, active), left, right, ...prev.slice(active + 1)]);
+      pendingSel.current = { start: 0, end: 0 };
+      setActive(active + 1);
+      return;
+    }
+    if (e.key === "Backspace" && start === 0 && end === 0 && active > 0) {
+      e.preventDefault();
+      const prevLine = lines[active - 1] ?? "";
+      setLines((prev) => [...prev.slice(0, active - 1), prevLine + line, ...prev.slice(active + 1)]);
+      pendingSel.current = { start: prevLine.length, end: prevLine.length };
+      setActive(active - 1);
+      return;
+    }
+    if (e.key === "Delete" && start === line.length && end === line.length && active < lines.length - 1) {
+      e.preventDefault();
+      const nextLine = lines[active + 1] ?? "";
+      setLines((prev) => [...prev.slice(0, active), line + nextLine, ...prev.slice(active + 2)]);
+      pendingSel.current = { start: line.length, end: line.length };
+      return;
+    }
+    if (e.key === "ArrowUp" && active > 0) {
+      e.preventDefault();
+      const col = Math.min(start, (lines[active - 1] ?? "").length);
+      pendingSel.current = { start: col, end: col };
+      setActive(active - 1);
+      return;
+    }
+    if (e.key === "ArrowDown" && active < lines.length - 1) {
+      e.preventDefault();
+      const col = Math.min(start, (lines[active + 1] ?? "").length);
+      pendingSel.current = { start: col, end: col };
+      setActive(active + 1);
+    }
+  };
+
+  const text = lines.join("\n");
   // Auto-save text with debounce
   useEffect(() => {
     const timer = setTimeout(() => onSave(text), 400);
@@ -188,62 +267,70 @@ export default function FloatingNote({ initialText, onSave, posKey, onClose }: F
           </svg>
           <span className="text-xs font-semibold text-slate">随手记</span>
         </div>
-        <div className="flex items-center gap-1">
-          <button
-            onClick={() => setPreview((v) => !v)}
-            aria-label={preview ? "编辑" : "预览"}
-            title={preview ? "继续编辑" : "预览 Markdown"}
-            className="px-2 h-5 flex items-center justify-center rounded-full text-[11px] font-medium text-slate hover:text-ink hover:bg-canvas transition-colors"
-          >
-            {preview ? "编辑" : "预览"}
-          </button>
-          <button
-            onClick={onClose}
-            aria-label="关闭随手记"
-            className="w-5 h-5 flex items-center justify-center rounded-full text-muted hover:text-ink hover:bg-surface transition-colors"
-          >
-            <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-            </svg>
-          </button>
-        </div>
+        <button
+          onClick={onClose}
+          aria-label="关闭随手记"
+          className="w-5 h-5 flex items-center justify-center rounded-full text-muted hover:text-ink hover:bg-surface transition-colors"
+        >
+          <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
       </div>
 
-      {preview ? (
-        <div className="flex-1 overflow-auto p-3" aria-label="随手记预览">
-          {text.trim() ? (
-            <MarkdownContent content={text} />
+      {/* ── Markdown 工具栏 ── */}
+      <div className="flex items-center gap-0.5 px-2 py-1 border-b border-hairline shrink-0" role="toolbar" aria-label="Markdown 工具栏">
+        {toolbar.map((b) => (
+          <button
+            key={b.action}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => runAction(b.action)}
+            aria-label={b.label}
+            title={b.title}
+            className="w-6 h-6 flex items-center justify-center rounded text-slate hover:text-ink hover:bg-surface transition-colors"
+          >
+            {b.icon}
+          </button>
+        ))}
+        <span className="ml-auto text-[10px] text-muted pr-1 select-none">当前行显示原文，换行即渲染</span>
+      </div>
+
+      {/* ── 实时渲染正文 ── */}
+      <div className="flex-1 overflow-auto p-3 text-sm leading-relaxed" aria-label="随手记正文">
+        {lines.map((line, i) =>
+          i === active ? (
+            <textarea
+              key={`line-${i}`}
+              ref={textareaRef}
+              value={line}
+              rows={1}
+              onChange={handleActiveChange}
+              onKeyDown={handleActiveKeyDown}
+              aria-label="随手记内容"
+              placeholder={lines.length === 1 && !line ? "支持 Markdown：**加粗**、# 标题、- 列表" : undefined}
+              className="block w-full resize-none overflow-hidden bg-blue-light/30 rounded px-1 -mx-1 text-sm text-charcoal leading-relaxed outline-none"
+            />
           ) : (
-            <p className="text-sm text-muted">还没有内容，切回「编辑」写点什么吧。</p>
-          )}
-        </div>
-      ) : (
-        <>
-          {/* ── Markdown 工具栏 ── */}
-          <div className="flex items-center gap-0.5 px-2 py-1 border-b border-hairline shrink-0" role="toolbar" aria-label="Markdown 工具栏">
-            {toolbar.map((b) => (
-              <button
-                key={b.action}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => runAction(b.action)}
-                aria-label={b.label}
-                title={b.title}
-                className="w-6 h-6 flex items-center justify-center rounded text-slate hover:text-ink hover:bg-surface transition-colors"
-              >
-                {b.icon}
-              </button>
-            ))}
-          </div>
-          <textarea
-            ref={textareaRef}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            aria-label="随手记内容"
-            placeholder="支持 Markdown：**加粗**、# 标题、- 列表"
-            className="w-full flex-1 resize-none text-sm text-charcoal leading-relaxed bg-transparent p-3 outline-none min-h-[80px]"
-          />
-        </>
-      )}
+            <div
+              key={`line-${i}`}
+              data-note-line={i}
+              tabIndex={0}
+              role="button"
+              aria-label={`编辑第 ${i + 1} 行`}
+              onClick={() => activateLine(i)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  activateLine(i);
+                }
+              }}
+              className="cursor-text rounded px-1 -mx-1 min-h-[1.625rem] focus-visible:outline-2 focus-visible:outline-blue"
+            >
+              {line.trim() ? <MarkdownContent content={line} /> : null}
+            </div>
+          )
+        )}
+      </div>
     </div>
   );
 }
