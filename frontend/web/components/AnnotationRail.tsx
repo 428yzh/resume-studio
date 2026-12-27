@@ -9,8 +9,8 @@ import NoteContextMenu, { type NoteMenuState } from "@web/components/NoteContext
 interface Props {
   skillId: number;
   unitKey: string;
-  /** 当前层内容块的 contentKey（单元主讲解 / 某便签页） */
-  contentKey: string;
+  /** 当前显示的内容块 contentKey 列表（单元层：主讲解 + 当前深入讲解，便签页：该便签页） */
+  contentKeys: string[];
   /** 当前页归属：null = 单元层（看顶层便签）；非 null = 某便签页（看它的子便签） */
   parentId: string | null;
   maximized: boolean;
@@ -35,7 +35,7 @@ const unitKeyOf = (skillId: number, unitKey: string) => `${skillId}__${unitKey}`
  * - 未铺满收成窄条；铺满展开成便签卡
  */
 export default function AnnotationRail({
-  skillId, unitKey, contentKey, parentId, maximized, askReq, onAskConsumed, onOpen, onOpenLineage, onOpenToc, openSignal = 0,
+  skillId, unitKey, contentKeys, parentId, maximized, askReq, onAskConsumed, onOpen, onOpenLineage, onOpenToc, openSignal = 0,
 }: Props) {
   const user = useAuthStore((s) => s.user);
   const { promptLogin, loginDialog } = useLoginPrompt();
@@ -63,10 +63,10 @@ export default function AnnotationRail({
     }
     const free = children.filter((n) => n.anchor === null);
     const anchored = children
-      .filter((n) => n.anchor !== null && n.anchor.contentKey === contentKey)
+      .filter((n) => n.anchor !== null && contentKeys.includes(n.anchor.contentKey))
       .sort((a, b) => (a.anchor?.start ?? Infinity) - (b.anchor?.start ?? Infinity) || a.createdAt - b.createdAt);
     return { freeNotes: free, anchoredNotes: anchored };
-  }, [notes, parentId, contentKey]);
+  }, [notes, parentId, contentKeys]);
   const visibleNotes = [...freeNotes, ...anchoredNotes];
 
   // 便签页里的子便签也都带锚点：位置全部从正文 <mark data-note-id> 现取
@@ -86,7 +86,7 @@ export default function AnnotationRail({
       window.removeEventListener("resize", bump);
       ro.disconnect();
     };
-  }, [contentKey]);
+  }, [contentKeys]);
 
   useLayoutEffect(() => {
     setFreeH(freeRef.current?.offsetHeight ?? 0);
@@ -96,7 +96,7 @@ export default function AnnotationRail({
   useEffect(() => {
     const id = requestAnimationFrame(() => setTick((t) => t + 1));
     return () => cancelAnimationFrame(id);
-  }, [notes, contentKey, parentId]);
+  }, [notes, contentKeys, parentId]);
 
   /** 锚定便签的纵向位置：取正文里对应 mark 的视口 Y；挤在一起时按卡片高度往下让 */
   const positions = useMemo(() => {

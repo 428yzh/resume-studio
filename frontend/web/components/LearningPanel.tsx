@@ -81,6 +81,24 @@ export function normalizeTopicTitle(title: string): string {
   return title.trim().toLowerCase().replace(/\s+/g, "");
 }
 
+/** 便签栏当前显示哪些内容块的便签：单元层 = 主讲解 + 当前打开的深入讲解。
+ *  主讲解一直显示在上面，它的「问一问」便签不能因为打开了知识点就消失。 */
+export function railContentKeys(
+  activeNoteId: string | null,
+  activeTopic: string | null,
+  mainKey: string,
+  topicKey: string,
+): string[] {
+  if (activeNoteId) return [`note:${activeNoteId}`];
+  if (activeTopic) return [mainKey, topicKey];
+  return [mainKey];
+}
+
+/** 深入讲解开关：再点一次已打开的知识点 = 收起 */
+export function toggleTopic(current: string | null, clicked: string): string | null {
+  return current === clicked ? null : clicked;
+}
+
 /** 图谱 / AI 关键词入口 + 用户自加主题，去重后合并成一份（自加的带标记） */
 export function mergeTopicEntries(
   entries: TopicEntry[],
@@ -294,6 +312,16 @@ export default function LearningPanel({
   /** 从追溯链条点进便签页时记下的栈深度：返回到这一层时回到追溯链条 */
   const [lineageEntryDepth, setLineageEntryDepth] = useState<number | null>(null);
   const mainContentKey = contentHighlightKey(skillId, step.stepNumber);
+  const railKeys = useMemo(
+    () =>
+      railContentKeys(
+        noteStack.length ? noteStack[noteStack.length - 1] : null,
+        activeTopic,
+        mainContentKey,
+        activeTopic ? contentHighlightKey(skillId, step.stepNumber, activeTopic) : "",
+      ),
+    [noteStack, activeTopic, mainContentKey, skillId, step.stepNumber],
+  );
   /** 本单元便签：用于在正文里画出锚点（顶层、锚在当前内容块的） */
   const annNotes = useAnnotationStore((s) => s.notes[`${skillId}__${unitKey}`]) ?? [];
 
@@ -1008,7 +1036,14 @@ export default function LearningPanel({
                   return (
                     <div key={`${t}-${i}`} className="inline-flex items-stretch">
                       <button
-                        onClick={() => askTopic(t, nodeId, selfAdded)}
+                        onClick={() => {
+                          if (toggleTopic(activeTopic, t) === null) {
+                            setActiveTopic(null);
+                            try { localStorage.removeItem(aKey); } catch { /* ignore */ }
+                          } else {
+                            askTopic(t, nodeId, selfAdded);
+                          }
+                        }}
                         className={`text-xs px-3 py-1.5 font-medium transition-all border flex items-center gap-1 ${
                           selfAdded ? "rounded-l-full border-r-0" : "rounded-full"
                         } ${
@@ -1239,7 +1274,7 @@ export default function LearningPanel({
         <AnnotationRail
           skillId={skillId}
           unitKey={unitKey}
-          contentKey={activeNoteId ? `note:${activeNoteId}` : activeTopic ? contentHighlightKey(skillId, step.stepNumber, activeTopic) : mainContentKey}
+          contentKeys={railKeys}
           parentId={activeNoteId}
           maximized={maximized}
           panelWidth={panelWidth}
