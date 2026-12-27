@@ -41,11 +41,11 @@ test.describe("Auth", () => {
 
     // 回到刚才的 /skills；示例技能被清掉，显示账号里的真实（空）技能库
     await expect(page).toHaveURL(/\/skills$/, { timeout: 10000 });
-    await expect(page.locator("summary")).toContainText(email);
+    await expect(page.locator('button[aria-label="用户中心"]')).toContainText(email);
     await expect(page.getByText("技能库为空")).toBeVisible();
     await expect(page.getByText("PostgreSQL")).toHaveCount(0);
 
-    await page.locator("summary").click();
+    await page.locator('button[aria-label="用户中心"]').click();
     await page.getByRole("button", { name: "退出登录" }).click();
     await expect(page).toHaveURL(/\/login$/);
 
@@ -54,6 +54,6 @@ test.describe("Auth", () => {
     await page.getByRole("button", { name: "登录", exact: true }).click();
 
     await expect(page).toHaveURL(/\/resumes$/, { timeout: 10000 });
-    await expect(page.locator("summary")).toContainText(email);
+    await expect(page.locator('button[aria-label="用户中心"]')).toContainText(email);
   });
 });

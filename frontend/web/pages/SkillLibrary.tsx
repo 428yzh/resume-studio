@@ -13,7 +13,7 @@ import SkillLens from "@web/components/SkillLens";
 import CategoryBoard from "@web/components/CategoryBoard";
 import { GridIcon } from "@web/components/EmptyIcons";
 import { api } from "@core/api/client";
-import { scoreLabel, evidenceLabel, type Skill, type GraphNode, type KnowledgeGraph as GraphData } from "@core/models/skill";
+import { scoreLabel, evidenceLabel, skillCategoryOptions, type Skill, type GraphNode, type KnowledgeGraph as GraphData } from "@core/models/skill";
 import type { Question } from "@core/models/quiz";
 import { exportQuestionsToPDF } from "@core/services/pdfService";
 import LoadingDots from "@web/components/LoadingDots";
@@ -192,6 +192,8 @@ export default function SkillLibrary() {
   }, [skills, sortMode]);
 
   const allCategories = ["全部", ...new Set(skills.map((s) => s.category).filter(Boolean))];
+  // 新建 / 编辑技能的分类选项：空技能库（刚注册）靠内置默认分类兜底，不能只有「全部」
+  const categoryOptions = useMemo(() => skillCategoryOptions(skills.map((s) => s.category)), [skills]);
 
   // 「按分类」看板：分类名 = 技能上出现过的分类 ∪ 本地新建的空分类
   const categoryNames = useMemo(() => {
@@ -470,19 +472,20 @@ export default function SkillLibrary() {
       {showForm && (
         <div className="bg-canvas rounded-xl border border-hairline p-5 mb-6 transition-all duration-200 hover:border-blue/20" style={entrance(mounted, 0.05)}>
           <h3 className="font-semibold text-sm text-ink mb-4">添加技能</h3>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <input
               value={formData.name}
               onChange={(e) => setFormData({ ...formData, name: e.target.value })}
               placeholder="技能名称"
-              className="border border-hairline rounded-lg px-3 py-2 text-sm outline-none focus:border-blue transition-colors"
+              className="min-w-[160px] flex-1 border border-hairline rounded-lg px-3 py-2 text-sm outline-none focus:border-blue transition-colors"
             />
             <select
               value={formData.category}
               onChange={(e) => setFormData({ ...formData, category: e.target.value })}
-              className="border border-hairline rounded-lg px-3 py-2 text-sm outline-none focus:border-blue transition-colors bg-canvas"
+              aria-label="技能分类"
+              className="w-[112px] shrink-0 border border-hairline rounded-lg px-3 py-2 text-sm outline-none focus:border-blue transition-colors bg-canvas"
             >
-              {allCategories.filter((c) => c !== "全部").map((c) => (
+              {categoryOptions.map((c) => (
                 <option key={c} value={c}>{c}</option>
               ))}
             </select>
@@ -491,12 +494,12 @@ export default function SkillLibrary() {
               onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
               placeholder="备注（必填 · 出题依据）"
               title="写清这个技能具体指什么。出题时只有这段文字会作为技能语境传给 AI，歧义名（如 harness）尤其要写。"
-              className="border border-hairline rounded-lg px-3 py-2 text-sm outline-none focus:border-blue transition-colors"
+              className="min-w-[220px] flex-[2] border border-hairline rounded-lg px-3 py-2 text-sm outline-none focus:border-blue transition-colors"
             />
             <button
               onClick={handleAdd}
               disabled={!formData.name.trim() || !formData.notes.trim()}
-              className="bg-ink text-white rounded-full px-4 py-2 text-sm font-medium hover:bg-ink/90 transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-ink"
+              className="shrink-0 bg-ink text-white rounded-full px-4 py-2 text-sm font-medium hover:bg-ink/90 transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-ink"
             >
               确认添加
             </button>
@@ -1077,7 +1080,7 @@ export default function SkillLibrary() {
       {editingSkill && (
         <EditSkillModal
           skill={editingSkill}
-          categories={allCategories.filter((c) => c !== "全部")}
+          categories={categoryOptions}
           onClose={() => setEditingSkill(null)}
           onSave={(data) => handleEdit(editingSkill, data)}
         />

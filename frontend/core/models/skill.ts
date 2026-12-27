@@ -303,3 +303,10 @@ export function evidenceLabel(source?: string | null, count = 0): string {
   if (source === "mixed") return `${count} 条证据`;
   return "";
 }
+
+/** 新建/编辑技能的分类可选项：内置默认分类兜底（空技能库也得能选），并并入已有分类（保留自定义分类） */
+export const DEFAULT_SKILL_CATEGORIES = ["前端", "后端", "数据库", "工具", "运维", "其他"];
+
+export function skillCategoryOptions(existing: Array<string | undefined | null>): string[] {
+  return [...new Set([...DEFAULT_SKILL_CATEGORIES, ...existing.filter((c): c is string => !!c)])];
+}

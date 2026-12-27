@@ -18,7 +18,7 @@ export const TOURS = {
     {
       anchor: null,
       title: "欢迎使用职树",
-      body: "带 AI 的求职工作台：写简历 → 分析 JD → 学技能 → 刷题和模拟面试，这条线走完就算上手了。30 秒带你认一下界面。",
+      body: "带 AI 的求职工作台：写简历 → 分析 JD → 学技能 → 刷题和费曼自测，这条线走完就算上手了。30 秒带你认一下界面。",
       side: "bottom",
       align: "center",
     },
@@ -38,8 +38,8 @@ export const TOURS = {
     },
     {
       anchor: "nav-quiz",
-      title: "面试题库 · 模拟面试",
-      body: "刷题、45 分钟模拟考试，还有 AI 面试官逐题打分。",
+      title: "面试题库",
+      body: "面试鸭真题配 AI 标准答案和讲解要点，默认遮住答案先回忆；支持收藏、标记已熟悉和记忆卡自评复习。",
       side: "bottom",
       align: "center",
     },

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import type { ReactNode } from "react";
 import {
@@ -28,6 +28,103 @@ const navItems = [
 ];
 
 const NAV_GROUPS = ["工作区", "学习区"];
+
+interface UserMenuProps {
+  email: string;
+  plan?: string;
+  isOwner?: boolean;
+  collapsed: boolean;
+  onRedeem: () => void;
+  onLogout: () => void;
+}
+
+/** 左下角用户中心：点开弹出菜单，点击菜单外空白 / Esc 关闭 */
+export function UserMenu({ email, plan, isOwner, collapsed, onRedeem, onLogout }: UserMenuProps) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocMouseDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDocMouseDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocMouseDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        aria-label="用户中心"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className={`flex w-full cursor-pointer items-center rounded-md py-1 hover:bg-[#efefef] ${
+          collapsed ? "justify-center px-0" : "gap-[9px] px-1"
+        }`}
+      >
+        <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full bg-[#e8e8e8] text-[11px] font-semibold text-charcoal">
+          {email[0]?.toUpperCase()}
+        </span>
+        {!collapsed && (
+          <>
+            <span className="min-w-0 flex-1 truncate text-left text-[12.5px] text-muted">{email}</span>
+            <CaretDown size={11} className="shrink-0 text-muted" />
+          </>
+        )}
+      </button>
+      {open && (
+        <div
+          role="menu"
+          className={`absolute bottom-full mb-1 rounded-lg border border-hairline bg-canvas py-1 shadow-dropdown ${
+            collapsed ? "left-full ml-2 w-56" : "left-0 w-full"
+          }`}
+        >
+          <div className="px-3 pb-1 pt-0.5 text-[10.5px] text-muted">
+            当前：{plan === "vip" ? "VIP · 全部功能" : "体验版"}
+          </div>
+          {isOwner && (
+            <Link
+              to="/admin"
+              onClick={() => setOpen(false)}
+              className="block w-full px-3 py-1.5 text-left text-xs text-charcoal hover:bg-surface hover:text-ink"
+            >
+              管理后台
+            </Link>
+          )}
+          {plan !== "vip" && (
+            <button
+              onClick={() => {
+                setOpen(false);
+                onRedeem();
+              }}
+              className="w-full px-3 py-1.5 text-left text-xs text-blue hover:bg-surface"
+            >
+              输入兑换码
+            </button>
+          )}
+          <button
+            onClick={() => {
+              setOpen(false);
+              onLogout();
+            }}
+            className="w-full px-3 py-1.5 text-left text-xs text-charcoal hover:bg-surface hover:text-ink"
+          >
+            退出登录
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function Layout({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
@@ -136,50 +233,14 @@ export default function Layout({ children }: { children: ReactNode }) {
 
         <div className={`border-t border-hairline pb-1.5 pt-3 ${collapsed ? "px-0" : "px-2"}`}>
           {user ? (
-            <details className="relative">
-              <summary className={`flex cursor-pointer list-none items-center rounded-md py-1 hover:bg-[#efefef] ${
-                collapsed ? "justify-center px-0" : "gap-[9px] px-1"
-              }`}>
-                <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full bg-[#e8e8e8] text-[11px] font-semibold text-charcoal">
-                  {user.email[0]?.toUpperCase()}
-                </span>
-                {!collapsed && (
-                  <>
-                    <span className="min-w-0 flex-1 truncate text-[12.5px] text-muted">{user.email}</span>
-                    <CaretDown size={11} className="shrink-0 text-muted" />
-                  </>
-                )}
-              </summary>
-              <div className={`absolute bottom-full mb-1 rounded-lg border border-hairline bg-canvas py-1 shadow-dropdown ${
-                collapsed ? "left-full ml-2 w-56" : "left-0 w-full"
-              }`}>
-                <div className="px-3 pb-1 pt-0.5 text-[10.5px] text-muted">
-                  当前：{user.plan === "vip" ? "VIP · 全部功能" : "体验版"}
-                </div>
-                {user.is_owner && (
-                  <Link
-                    to="/admin"
-                    className="block w-full px-3 py-1.5 text-left text-xs text-charcoal hover:bg-surface hover:text-ink"
-                  >
-                    管理后台
-                  </Link>
-                )}
-                {user.plan !== "vip" && (
-                  <button
-                    onClick={() => setRedeemOpen(true)}
-                    className="w-full px-3 py-1.5 text-left text-xs text-blue hover:bg-surface"
-                  >
-                    输入兑换码
-                  </button>
-                )}
-                <button
-                  onClick={logout}
-                  className="w-full px-3 py-1.5 text-left text-xs text-charcoal hover:bg-surface hover:text-ink"
-                >
-                  退出登录
-                </button>
-              </div>
-            </details>
+            <UserMenu
+              email={user.email}
+              plan={user.plan}
+              isOwner={user.is_owner}
+              collapsed={collapsed}
+              onRedeem={() => setRedeemOpen(true)}
+              onLogout={logout}
+            />
           ) : (
             <Link
               to="/login"
