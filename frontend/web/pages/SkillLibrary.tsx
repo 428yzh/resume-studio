@@ -470,20 +470,20 @@ export default function SkillLibrary() {
 
       {/* Add form */}
       {showForm && (
-        <div className="bg-canvas rounded-xl border border-hairline p-5 mb-6 transition-all duration-200 hover:border-blue/20" style={entrance(mounted, 0.05)}>
-          <h3 className="font-semibold text-sm text-ink mb-4">添加技能</h3>
+        <div className="mt-[18px] mb-6 bg-canvas rounded-xl border border-hairline p-5 transition-all duration-200 hover:border-blue/20" style={entrance(mounted, 0.05)}>
+          <h3 className="font-semibold text-sm text-ink mb-3">添加技能</h3>
           <div className="flex flex-wrap items-center gap-2.5">
             <input
               value={formData.name}
               onChange={(e) => setFormData({ ...formData, name: e.target.value })}
               placeholder="技能名称"
-              className="min-w-[160px] flex-1 border border-hairline rounded-lg px-3 py-2 text-sm outline-none focus:border-blue transition-colors"
+              className="h-10 min-w-[160px] flex-1 border border-hairline rounded-lg px-3 text-sm outline-none focus:border-blue transition-colors"
             />
             <select
               value={formData.category}
               onChange={(e) => setFormData({ ...formData, category: e.target.value })}
               aria-label="技能分类"
-              className="w-[112px] shrink-0 border border-hairline rounded-lg px-3 py-2 text-sm outline-none focus:border-blue transition-colors bg-canvas"
+              className="h-10 w-[112px] shrink-0 border border-hairline rounded-lg px-3 text-sm outline-none focus:border-blue transition-colors bg-canvas"
             >
               {categoryOptions.map((c) => (
                 <option key={c} value={c}>{c}</option>
@@ -494,12 +494,12 @@ export default function SkillLibrary() {
               onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
               placeholder="备注（必填 · 出题依据）"
               title="写清这个技能具体指什么。出题时只有这段文字会作为技能语境传给 AI，歧义名（如 harness）尤其要写。"
-              className="min-w-[220px] flex-[2] border border-hairline rounded-lg px-3 py-2 text-sm outline-none focus:border-blue transition-colors"
+              className="h-10 min-w-[220px] flex-[2] border border-hairline rounded-lg px-3 text-sm outline-none focus:border-blue transition-colors"
             />
             <button
               onClick={handleAdd}
               disabled={!formData.name.trim() || !formData.notes.trim()}
-              className="shrink-0 bg-ink text-white rounded-full px-4 py-2 text-sm font-medium hover:bg-ink/90 transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-ink"
+              className="h-10 shrink-0 inline-flex items-center bg-ink text-white rounded-full px-4 text-sm font-medium hover:bg-ink/90 transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-ink"
             >
               确认添加
             </button>
