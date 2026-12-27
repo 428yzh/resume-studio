@@ -42,14 +42,15 @@ async def _load_models() -> None:
     from app.models.jd_analysis import JDAnalysis  # noqa: F401
     from app.models.job import Job  # noqa: F401
     from app.models.skill import (  # noqa: F401
-        Skill, LearningResource, InterviewQuestion, SkillNote,
+        Skill, LearningResource, InterviewQuestion, SkillNote, SkillAnnotation,
     )
     from app.models.quiz import Question, QuizSession, QuizAnswer  # noqa: F401
     from app.models.truth import InterviewPost, TruthQuestion  # noqa: F401
     from app.models.feynman import (  # noqa: F401
-        FeynmanTopic, FeynmanMessage, FeynmanProblem, FeynmanRubricEvidence,
+        FeynmanTopic, FeynmanMessage, FeynmanProblem, FeynmanRubricEvidence, FeynmanQuestion,
     )
     from app.models.ai_cache import AiCache  # noqa: F401
+    from app.models.study import StudyBucket  # noqa: F401
 
 
 async def migrate(source_url: str, target_url: str, force: bool) -> int:
