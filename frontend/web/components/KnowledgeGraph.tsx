@@ -138,7 +138,7 @@ export default function KnowledgeGraph({
                 <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-slate">
                   <span className="tabular-nums">
                     {branch.total === 0
-                      ? "还没自测"
+                      ? "还没有进度"
                       : branch.mastered === branch.total
                         ? `已掌握 ${branch.total}/${branch.total}`
                         : `已掌握 ${branch.mastered}/${branch.total}`}
@@ -226,10 +226,10 @@ export default function KnowledgeGraph({
           );
         })}
 
-        {/* 树根：整棵树的进度。分母是「已自测」，没自测就明说，别显示 0/0 */}
+        {/* 树根：整棵树的进度。分母是「已自评」，没自评就明说，别显示 0/0 */}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 self-start rounded-full bg-[#14351f] px-4 py-1.5 text-[12px] font-semibold text-white">
           {progress.total === 0 ? (
-            <span>🌱 还没自测 —— 点下面任意叶片选「听过 / 能讲清」</span>
+            <span>🌱 还没有进度 —— 点下面任意叶片选「听过 / 能讲清」</span>
           ) : (
             <>
               <span>🌱 已掌握 {progress.mastered} / {progress.total}（{progress.pct}%）</span>

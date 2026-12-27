@@ -214,7 +214,7 @@ export default function SkillWorkbench() {
             {skill.name}
             {graphLoaded && prog && (
               <span className="whitespace-nowrap text-[12.5px] font-medium text-slate">
-                {prog.total === 0 ? "还没自测" : `已掌握 ${prog.mastered}/${prog.total}`}
+                {prog.total === 0 ? "还没有进度" : `已掌握 ${prog.mastered}/${prog.total}`}
               </span>
             )}
           </h1>
@@ -251,7 +251,7 @@ export default function SkillWorkbench() {
         </div>
       ) : (
         <>
-          {/* 摘要：已掌握（含自评） + 费曼已验证（只认客观证据）。分母 = 已自测 */}
+          {/* 摘要：已掌握（含自评） + 费曼已验证（只认客观证据）。分母 = 已自评 */}
           {prog && prog.total > 0 && (
             <div className="mt-[22px] flex flex-wrap items-baseline gap-x-2.5 gap-y-1.5 text-[13px] text-slate">
               <span className="text-[24px] font-semibold leading-none tabular-nums text-ink">

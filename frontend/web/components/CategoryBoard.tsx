@@ -132,7 +132,7 @@ export default function CategoryBoard({ groups, canEdit, onOpen, onRename, onAdd
                           {s.name}
                         </span>
                         <span className="shrink-0 whitespace-nowrap text-[10px] tabular-nums text-muted">
-                          {!s.has_graph ? "未生成图谱" : sum?.total ? `已掌握 ${sum.mastered ?? 0}/${sum.total}` : "还没自测"}
+                          {!s.has_graph ? "未生成图谱" : sum?.total ? `已掌握 ${sum.mastered ?? 0}/${sum.total}` : "还没有进度"}
                         </span>
                       </button>
                     </li>

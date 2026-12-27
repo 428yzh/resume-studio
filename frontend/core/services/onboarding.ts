@@ -18,7 +18,7 @@ export const TOURS = {
     {
       anchor: null,
       title: "欢迎使用职树",
-      body: "带 AI 的求职工作台：写简历 → 分析 JD → 学技能 → 刷题和费曼自测，这条线走完就算上手了。30 秒带你认一下界面。",
+      body: "带 AI 的求职工作台：写简历 → 分析 JD → 学技能 → 刷题和费曼练习，这条线走完就算上手了。30 秒带你认一下界面。",
       side: "bottom",
       align: "center",
     },

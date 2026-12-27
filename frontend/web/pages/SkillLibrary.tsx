@@ -8,7 +8,6 @@ import { useLoginPrompt } from "@web/hooks/useLoginPrompt";
 import ConfirmDialog from "@web/components/ConfirmDialog";
 import LearningPanel from "@web/components/LearningPanel";
 import KnowledgeGraph from "@web/components/KnowledgeGraph";
-import SelfAssessmentSheet from "@web/components/SelfAssessmentSheet";
 import SkillLens from "@web/components/SkillLens";
 import CategoryBoard from "@web/components/CategoryBoard";
 import { GridIcon } from "@web/components/EmptyIcons";
@@ -85,8 +84,8 @@ export default function SkillLibrary() {
   const navigate = useNavigate();
   const user = useAuthStore((s) => s.user);
   const { promptLogin, loginDialog } = useLoginPrompt();
-  const { skills, resources, questions, learningPlan, learningPlanSkillId, loading, fetchSkills, addSkill, updateSkill, deleteSkill, moveSkillToCategory, renameCategory, fetchResources, addResource, updateResource, deleteResource, fetchQuestions, addQuestion, updateQuestion, deleteQuestion, fetchLearningPlan, knowledgeGraph, graphSkillId, fetchGraph, generateGraph, saveSelfAssessment } = useSkillStore();
-  const [sortMode, setSortMode] = useState<"recent" | "untested" | "category">("recent");
+  const { skills, resources, questions, learningPlan, learningPlanSkillId, loading, fetchSkills, addSkill, updateSkill, deleteSkill, moveSkillToCategory, renameCategory, fetchResources, addResource, updateResource, deleteResource, fetchQuestions, addQuestion, updateQuestion, deleteQuestion, fetchLearningPlan, knowledgeGraph, graphSkillId, fetchGraph, generateGraph } = useSkillStore();
+  const [sortMode, setSortMode] = useState<"recent" | "category">("recent");
   // 「按分类」看板里手工新建的空分类：分类本身由 skill.category 派生，空分类只能本地存
   const [extraCats, setExtraCats] = useState<string[]>([]);
   const [showForm, setShowForm] = useState(false);
@@ -95,8 +94,6 @@ export default function SkillLibrary() {
   const [graphFor, setGraphFor] = useState<number | null>(null);
   // 知识图谱缩图放大：点列表里的圆不再直接进工作台，先看大图再决定
   const [previewSkill, setPreviewSkill] = useState<Skill | null>(null);
-  /** 自测抽屉：在列表页就地评，不跳工作台 */
-  const [assessSkill, setAssessSkill] = useState<Skill | null>(null);
   // 行里那颗图谱缩图要顶层节点才画得出来 —— 列表接口只给 graph_summary，展开才 GET /graph。
   // 每技能拉一次、按 id 缓存，失败的下次重试
   const [lensGraphs, setLensGraphs] = useState<Record<number, GraphData>>({});
@@ -169,19 +166,13 @@ export default function SkillLibrary() {
 
   const filteredSkills = useMemo(() => {
     const list = [...skills];
-    // 「已掌握比例」，没自测的当作 -1（单独一档）
+    // 「已掌握比例」，没有进度的当作 -1（排后面）
     const ratio = (s: Skill) => {
       const g = s.graph_summary;
       if (!g || !g.total) return -1;
       return (g.mastered ?? 0) / g.total;
     };
     const time = (s: Skill) => new Date(s.updated_at || s.created_at).getTime() || 0;
-    if (sortMode === "untested") {
-      // 还没自测的：分母 0
-      return list
-        .filter((s) => ratio(s) < 0)
-        .sort((a, b) => a.name.localeCompare(b.name, "zh"));
-    }
     if (sortMode === "category") {
       return list.sort((a, b) => (a.category || "").localeCompare(b.category || "", "zh") || ratio(a) - ratio(b));
     }
@@ -232,7 +223,7 @@ export default function SkillLibrary() {
 
   // 页头摘要和筛选计数都从这一份数出来（设计稿 .summary / .filter .n），别在 JSX 里各算一遍
   const noGraphCount = skills.filter((s) => !s.has_graph).length;
-  // 分母按「已自测」算：没自测的子点既不算掌握也不算没掌握
+  // 分母按「已自评」算：没自评的子点既不算掌握也不算没掌握
   const coverAssessed = skills.reduce((a, s) => a + (s.graph_summary?.total ?? 0), 0);
   const coverAll = skills.reduce((a, s) => a + (s.graph_summary?.total_all ?? s.graph_summary?.total ?? 0), 0);
   const coverMastered = skills.reduce((a, s) => a + (s.graph_summary?.mastered ?? 0), 0);
@@ -358,21 +349,6 @@ export default function SkillLibrary() {
     }
   };
 
-  // 自测抽屉：图谱没拉过就先拉一次（列表行里的缩图通常已经拉过了）
-  const openSelfAssessment = async (skill: Skill) => {
-    if (!user) return promptLogin();
-    if (!skill.has_graph) return navigate(`/skills/${skill.id}`);
-    if (!lensGraphs[skill.id]) {
-      try {
-        const g = await api.get<GraphData>(`/api/skills/${skill.id}/graph`);
-        setLensGraphs((prev) => ({ ...prev, [skill.id]: g }));
-      } catch {
-        return;
-      }
-    }
-    setAssessSkill(skill);
-  };
-
 
   return (
     <div className="page-shell">
@@ -387,12 +363,10 @@ export default function SkillLibrary() {
               <>
                 {" "}· 已掌握{" "}
                 <b className="font-semibold tabular-nums text-charcoal">{coverMastered}</b>/
-                <b className="font-semibold tabular-nums text-charcoal">{coverAssessed}</b> 个已自测知识点
+                <b className="font-semibold tabular-nums text-charcoal">{coverAssessed}</b> 个知识点
                 <span className="text-[11.5px]">（共 {coverAll} 个）</span>
               </>
-            ) : (
-              <> · 还没自测</>
-            )}
+            ) : null}
           </div>
         </div>
         <div className="flex items-center gap-2 pt-0.5">
@@ -431,8 +405,8 @@ export default function SkillLibrary() {
               {focusSkill?.graph_summary
                 ? focusSkill.graph_summary.total
                   ? `已掌握 ${focusSkill.graph_summary.mastered ?? 0}/${focusSkill.graph_summary.total} · 已验证 ${focusSkill.graph_summary.tested}`
-                  : "还没自测"
-                : "生成图谱并做一次自评"}
+                  : "还没有进度"
+                : "生成图谱并开始学习"}
             </div>
             {focusSkill && focusNext ? (
               <button
@@ -456,7 +430,7 @@ export default function SkillLibrary() {
 
           <SummaryStat
             label="已掌握知识点"
-            value={coverAssessed ? `${coverMastered}/${coverAssessed}` : "还没自测"}
+            value={coverAssessed ? `${coverMastered}/${coverAssessed}` : "—"}
             hint={coverAssessed ? `${masteredPct}% · 含自评，共 ${coverAll} 个` : `共 ${coverAll} 个知识点`}
           />
           <SummaryStat
@@ -518,7 +492,6 @@ export default function SkillLibrary() {
           {([
             ["recent", "最近更新"],
             ["category", "按分类"],
-            ["untested", "还没自测"],
           ] as const).map(([key, label]) => (
             <button
               key={key}
@@ -551,15 +524,15 @@ export default function SkillLibrary() {
           <p className="mx-auto mt-2 max-w-[430px] text-[13px] leading-[1.65] text-slate text-pretty">
             {skills.length === 0
               ? "添加技能或从 JD 分析导入技能 —— 有知识图谱才能测出分数。"
-              : "「最近更新」含生成过图谱或学过的（有计划 / 勾过完成）；「按分类」按分类分组；「还没自测」单独一档。"}
+              : "「最近更新」含生成过图谱或学过的（有计划 / 勾过完成）；「按分类」按分类分组、可拖拽换分类。"}
           </p>
           {skills.length === 0 ? (
             <button onClick={() => (user ? setShowForm(true) : promptLogin())} className={`mt-4 ${btnPrimary}`}>
               添加技能
             </button>
           ) : (
-            <button onClick={() => setSortMode("untested")} className={`mt-4 ${btnSecondary}`}>
-              看还没自测的
+            <button onClick={() => setSortMode("category")} className={`mt-4 ${btnSecondary}`}>
+              查看全部技能
             </button>
           )}
         </div>
@@ -593,7 +566,7 @@ export default function SkillLibrary() {
               >
                 <div
                   onClick={() => toggleExpand(skill.id)}
-                  className="grid cursor-pointer grid-cols-[minmax(0,1fr)_auto_30px_auto_auto] items-center gap-3 rounded-lg px-3 py-2.5 transition-colors hover:bg-surface"
+                  className="grid cursor-pointer grid-cols-[minmax(0,1fr)_30px_auto_auto] items-center gap-3 rounded-lg px-3 py-2.5 transition-colors hover:bg-surface"
                 >
                   <div className="min-w-0">
                     <div className="truncate text-[15px] font-semibold text-ink" title={skill.notes || undefined}>
@@ -603,22 +576,6 @@ export default function SkillLibrary() {
                       <div className="truncate text-[10.5px] text-muted">{skill.category}</div>
                     )}
                   </div>
-
-                  {skill.has_graph ? (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void openSelfAssessment(skill);
-                      }}
-                      title="在侧边抽屉里一次过完熟悉度"
-                      className="shrink-0 rounded-full border border-hairline bg-canvas px-2 py-0.5 text-[10.5px] text-slate transition-colors hover:text-ink"
-                      aria-label={`${skill.name} 自评`}
-                    >
-                      自测
-                    </button>
-                  ) : (
-                    <span />
-                  )}
 
                   <button
                     onClick={(e) => {
@@ -640,7 +597,7 @@ export default function SkillLibrary() {
 
                   <div className="flex min-w-[132px] flex-col items-end justify-center gap-0.5 max-[640px]:hidden">
                     <span className="text-[13px] font-semibold leading-none tabular-nums text-ink">
-                      {!skill.has_graph ? "未生成图谱" : sum?.total ? `已掌握 ${sum.mastered ?? 0}/${sum.total}` : "还没自测"}
+                      {!skill.has_graph ? "未生成图谱" : sum?.total ? `已掌握 ${sum.mastered ?? 0}/${sum.total}` : "还没有学习进度"}
                     </span>
                     <span className="text-[9.5px] tabular-nums text-muted">
                       {!skill.has_graph
@@ -1191,19 +1148,6 @@ export default function SkillLibrary() {
             </div>
           </div>
         </div>
-      )}
-
-      {assessSkill && lensGraphs[assessSkill.id] && (
-        <SelfAssessmentSheet
-          skillName={assessSkill.name}
-          graph={lensGraphs[assessSkill.id]}
-          onSave={async (ratings) => {
-            await saveSelfAssessment(assessSkill.id, ratings);
-            const g = await api.get<GraphData>(`/api/skills/${assessSkill.id}/graph`);
-            setLensGraphs((prev) => ({ ...prev, [assessSkill.id]: g }));
-          }}
-          onClose={() => setAssessSkill(null)}
-        />
       )}
 
       {loginDialog}

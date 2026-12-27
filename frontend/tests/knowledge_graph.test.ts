@@ -86,9 +86,9 @@ describe("TC-GRAPH-VIZ-004: 渲染", () => {
     expect(html).toContain("已掌握 1/1");
   });
 
-  it("一个都没自测时明说「还没自测」，不显示 0/0", () => {
+  it("一个都没自评时明说「还没有进度」，不显示 0/0", () => {
     const html = renderToStaticMarkup(createElement(KnowledgeGraph, { nodes: tree }));
-    expect(html).toContain("还没自测");
+    expect(html).toContain("还没有进度");
     expect(html).not.toContain("已掌握 0 / 0");
   });
 
